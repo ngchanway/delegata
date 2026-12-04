@@ -1,0 +1,74 @@
+# Runtime policy rules for Delegata.
+#
+# Machine-readable companion to delegation.md. Loaded by delegata/policy.py at
+# triage and run time — edit keywords here to change inference without code
+# changes. Validate with: delegata policy validate
+
+type_inference:
+  code:
+    - bug
+    - fix
+    - refactor
+    - implement
+    - pr
+    - pull request
+    - test
+    - code
+    - repo
+    - typescript
+    - python
+  knowledge:
+    - research
+    - summarize
+    - summary
+    - compare
+    - analyze
+    - document
+    - write up
+    - best practices
+  ops:
+    - email
+    - slack
+    - schedule
+    - meeting
+    - follow-up
+    - follow up
+    - checklist
+    - draft reply
+    - weekly review
+
+default_type: knowledge
+
+approval:
+  # Tasks of these types always require approval before running
+  required_types:
+    - ops
+  # Any of these keywords in the task text forces approval: required
+  external_action_keywords:
+    - send
+    - email
+    - slack
+    - deploy
+    - production
+    - delete
+    - merge
+    - force-push
+    - force push
+    - purchase
+    - billing
+
+status_after_success:
+  # Tasks matching one of these rules transition straight to done after a
+  # successful run; everything else goes to review (per delegation.md).
+  done:
+    - type: knowledge
+      approval: auto
+
+# Used by the daemon (L3): review tasks matching these rules are auto-completed.
+# Code tasks with runtime local and ops tasks are never auto-done.
+auto_done:
+  - type: knowledge
+    approval: auto
+    complexity:
+      - fast
+      - ultra-fast

@@ -1,0 +1,19 @@
+#!/bin/sh
+# Stop secrets before they are committed. Install with scripts/install-git-hooks.sh.
+set -eu
+
+root=$(git rev-parse --show-toplevel)
+bin="$root/.tools/gitleaks"
+
+if [ ! -x "$bin" ]; then
+  if command -v gitleaks >/dev/null 2>&1; then
+    bin=$(command -v gitleaks)
+  else
+    echo "pre-commit: installing the pinned gitleaks binary" >&2
+    bash "$root/scripts/gitleaks.sh" --install-only
+    bin="$root/.tools/gitleaks"
+  fi
+fi
+
+cd "$root"
+"$bin" protect --staged --redact --no-banner

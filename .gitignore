@@ -1,0 +1,42 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.coverage
+.coverage.*
+coverage.json
+htmlcov/
+*.egg-info/
+build/
+
+# Local tools and editor state
+.tools/
+.vscode/
+.claude/*.local.json
+*.local.json
+
+# Personal and runtime state belongs in $DELEGATA_HOME.
+# These rules stop a checkout from tracking it if it is created here by mistake.
+inbox/
+work/
+runs/
+sessions/
+traces/
+drafts/
+improvements/
+logs/
+memory/*.md
+
+# Local databases, if created in the checkout by mistake
+*.sqlite
+*.sqlite3
+*.db

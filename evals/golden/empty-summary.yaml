@@ -1,0 +1,11 @@
+id: empty-summary
+title: Empty worker summary must fail
+type: knowledge
+approval: auto
+acceptance:
+  - Non-empty summary
+result:
+  status: completed
+  summary: ""
+expect_pass: false
+expect_error_class: schema_invalid

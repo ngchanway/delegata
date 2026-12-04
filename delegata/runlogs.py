@@ -1,0 +1,74 @@
+"""Query helpers for run logs in runs/."""
+
+from dataclasses import dataclass
+from pathlib import Path
+
+import frontmatter
+
+from .paths import PATHS
+
+
+@dataclass
+class RunLog:
+    path: Path
+    task_id: str
+    run_id: str
+    status: str
+    created: str
+    engine: str
+    model: str
+    runtime: str | None
+    duration_ms: int | None
+    tokens_input: int
+    tokens_output: int
+    tokens_total: int
+    cost_usd: float
+
+
+def _parse_run_log(path: Path) -> RunLog | None:
+    try:
+        meta = frontmatter.load(path).metadata
+    except Exception:
+        return None
+    return RunLog(
+        path=path,
+        task_id=str(meta.get("task_id", "")),
+        run_id=str(meta.get("run_id", "")),
+        status=str(meta.get("status", "unknown")),
+        created=str(meta.get("created", "")),
+        engine=str(meta.get("engine", "n/a")),
+        model=str(meta.get("model", "n/a")),
+        runtime=meta.get("runtime"),
+        duration_ms=meta.get("duration_ms"),
+        tokens_input=int(meta.get("tokens_input", 0) or 0),
+        tokens_output=int(meta.get("tokens_output", 0) or 0),
+        tokens_total=int(meta.get("tokens_total", 0) or 0),
+        cost_usd=float(meta.get("cost_usd", 0.0) or 0.0),
+    )
+
+
+def list_run_logs(
+    task_id: str | None = None, status: str | None = None
+) -> list[RunLog]:
+    """List parsed run logs, newest first, optionally filtered."""
+    if not PATHS.runs.exists():
+        return []
+    pattern = f"{task_id}-*.md" if task_id else "*.md"
+    logs = []
+    for path in sorted(PATHS.runs.glob(pattern), reverse=True):
+        if path.name.startswith("."):
+            continue
+        log = _parse_run_log(path)
+        if not log:
+            continue
+        if task_id and log.task_id != task_id:
+            continue
+        if status and log.status != status:
+            continue
+        logs.append(log)
+    return logs
+
+
+def latest_run_log(task_id: str) -> RunLog | None:
+    logs = list_run_logs(task_id=task_id)
+    return logs[0] if logs else None

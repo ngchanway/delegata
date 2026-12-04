@@ -1,0 +1,39 @@
+name: Bug
+description: Something in Delegata failed
+title: "bug: "
+labels: []
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The version field in pyproject.toml, or the git revision.
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS
+      placeholder: macOS 15 / Ubuntu 24.04
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps
+      description: What you ran. Do not paste secrets or personal task files.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual
+    validations:
+      required: true

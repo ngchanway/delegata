@@ -1,0 +1,23 @@
+# Sandbox policy for tool-capable (runtime: local) execution.
+#
+# Loaded by delegata/sandbox.py. The local backend refuses to start unless its
+# runner executable is allowed, and the composed command matches no denied
+# pattern. Denied patterns are also checked against task text at policy time.
+
+# Executables permitted as the local agent runner (DELEGATA_LOCAL_RUNNER)
+allowed_runners: [cursor-agent, claude, codex, cursor]
+
+# Commands the local agent is expected to use (informational for the agent
+# prompt; the runner executable itself is gated by allowed_runners)
+allowed_commands: [git, npm, pytest, uv, python]
+
+# Regexes that block a local run (checked against the full runner command)
+# and force approval when found in task text
+denied_patterns:
+  - "rm -rf"
+  - "force-push"
+  - "push --force"
+  - "curl.*\\|.*sh"
+
+max_runtime_seconds: 600
+require_clean_git: false  # warn if dirty, do not block

@@ -1,0 +1,25 @@
+#!/bin/sh
+# Refuse direct pushes to main and non-fast-forward updates, then run the
+# local gates. This is a local stand-in for, and complement to, a branch ruleset.
+set -eu
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  case "$remote_ref" in
+    refs/heads/main)
+      echo "pre-push: refusing a direct push to main. Open a pull request." >&2
+      exit 1
+      ;;
+  esac
+  if [ "$remote_sha" != "0000000000000000000000000000000000000000" ]; then
+    if ! git merge-base --is-ancestor "$remote_sha" "$local_sha" >/dev/null 2>&1; then
+      echo "pre-push: refusing a non-fast-forward update of $remote_ref." >&2
+      exit 1
+    fi
+  fi
+done
+
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+uv run ruff format --check .
+uv run ruff check .
+uv run python -m pytest -q

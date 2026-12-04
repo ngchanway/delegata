@@ -1,0 +1,98 @@
+# Telegram bot (Phase 1)
+
+The Telegram integration is a **private** bot that uses **long polling**. It does not open a
+public webhook or listen on a port. Only user IDs on your allow-list can interact with it.
+
+Credentials and config live in `$DELEGATA_HOME` (default `~/.delegata`), never in the git
+checkout:
+
+| Setting | Where |
+|---|---|
+| Bot token | `$DELEGATA_HOME/.env` as `TELEGRAM_BOT_TOKEN` |
+| Allow-list, quiet hours, briefing time, whisper paths | `$DELEGATA_HOME/telegram.yaml` |
+| Ephemeral state (button tokens, held messages) | `$DELEGATA_HOME/telegram-state.json` |
+| Operational log (no message bodies) | `$DELEGATA_HOME/logs/telegram.log` |
+
+Environment variables override parts of `telegram.yaml` when set (for example
+`DELEGATA_TELEGRAM_ALLOWLIST`, `DELEGATA_TELEGRAM_TIMEZONE`).
+
+## One-time setup
+
+1. In Telegram, talk to [@BotFather](https://t.me/BotFather). Create a bot and copy the token.
+2. Find your numeric Telegram user id (for example message [@userinfobot](https://t.me/userinfobot)
+   in a private chat).
+3. From the Delegata checkout:
+
+```bash
+uv run delegata init   # if you have not already
+uv run delegata telegram setup --token '<token-from-botfather>' --allow <your-user-id>
+```
+
+Optional flags:
+
+- `--confidential <project>` — project names whose task text is summarised generically in Telegram
+- `--whisper-bin` / `--whisper-model` — paths to local whisper.cpp
+- `--model-fallback` — use a configured LLM engine only when command parsing fails
+- `--briefing-time`, `--quiet-start`, `--quiet-end`, `--timezone` — scheduling (defaults: 08:00,
+  23:00–07:00, `Asia/Singapore`)
+
+## Whisper.cpp (English voice notes)
+
+Voice notes are **English only**. Audio is downloaded from Telegram, then transcribed on your
+machine. Delegata does not call a cloud speech API.
+
+1. Build [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and install `whisper-cli` on your
+   `PATH`, or pass `--whisper-bin`.
+2. Download `ggml-base.en.bin` from
+   [Hugging Face](https://huggingface.co/ggerganov/whisper.cpp) into
+   `$DELEGATA_HOME/models/ggml-base.en.bin`, or pass `--whisper-model`.
+
+Install `ffmpeg` if you need format conversion.
+
+## Run the bot
+
+Foreground (typical for first test):
+
+```bash
+uv run delegata telegram start
+```
+
+The process polls Telegram until you stop it. Tasks created from chat use the same policy layer as
+the CLI (`create_task_from_text`, `approve_task`, and so on). Integration adapters still write
+drafts only.
+
+### Commands
+
+- `/new <text>` — queue a task in `work/`
+- `/tasks` — list recent work items with inline buttons
+- `/approve`, `/reject`, `/retry` — same semantics as the CLI, with buttons where useful
+- `/briefing` — on-demand summary
+
+High-risk approvals (ops tasks, external-action keywords, sandbox denied patterns) need a second
+**Confirm** tap or `confirm` on the approve command. Nothing bypasses `delegata/policy.py`.
+
+## macOS (launchd)
+
+Copy `examples/launchd/com.delegata.telegram.plist` to `~/Library/LaunchAgents/` and replace:
+
+- `/ABS/PATH/TO/uv` — output of `which uv`
+- `/ABS/PATH/TO/delegata` — this checkout
+- `/ABS/PATH/TO/DELEGATA_HOME` — usually `$HOME/.delegata`
+
+```bash
+mkdir -p ~/.delegata/logs
+launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/com.delegata.telegram.plist
+launchctl print "gui/$(id -u)/com.delegata.telegram"
+launchctl bootout "gui/$(id -u)/com.delegata.telegram"
+```
+
+Logs: `$DELEGATA_HOME/logs/launchd.telegram.out.log` and `launchd.telegram.err.log`.
+
+The plist is a template. It is not installed by `delegata init`.
+
+## Security notes
+
+- Messages from anyone not on the allow-list are dropped and noted in `telegram.log` (user id only).
+- Tasks tied to confidential projects (registry `confidential: true`, or names in
+  `confidential_projects`) are described generically in Telegram.
+- Do not commit tokens, user ids, or client names into the repository.

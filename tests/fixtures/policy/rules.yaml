@@ -1,0 +1,28 @@
+# Fixture: custom policy rules used by tests to prove rules.yaml drives behavior
+type_inference:
+  code:
+    - flurble
+  knowledge:
+    - zibbet
+  ops:
+    - wumpus
+
+default_type: knowledge
+
+approval:
+  required_types:
+    - ops
+  external_action_keywords:
+    - detonate
+
+status_after_success:
+  done:
+    - type: knowledge
+      approval: auto
+
+auto_done:
+  - type: knowledge
+    approval: auto
+    complexity:
+      - fast
+      - ultra-fast

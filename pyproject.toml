@@ -1,0 +1,71 @@
+[project]
+name = "delegata"
+version = "0.1.0"
+description = "Markdown-first task system with a lightweight orchestrator"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Chan Way Ng" }]
+requires-python = ">=3.10"
+dependencies = [
+    "click>=8.1.7",
+    "python-frontmatter>=1.1.0",
+    "pyyaml>=6.0.1",
+    "httpx>=0.27.0",
+    "anthropic>=0.40.0",
+    "openai>=1.0.0",
+    "keyring>=25.0.0",
+    "python-dotenv>=1.0.0",
+    "google-genai>=0.4.0",
+    "python-telegram-bot>=21",
+]
+
+[project.scripts]
+delegata = "delegata.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.0.3",
+    "pytest-asyncio>=0.24.0",
+    "pytest-cov>=7.1.0",
+    "ruff>=0.9.0",
+]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 88
+src = ["delegata", "tests", "scripts"]
+# Keep format/check scoped to Python sources; do not rewrite markdown code fences.
+extend-exclude = [
+    "*.md",
+    "docs",
+    "agents",
+    "memory",
+    "skills",
+    "evals",
+    "improvements",
+]
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "UP"]
+ignore = ["E501"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+[tool.pytest.ini_options]
+markers = [
+    "live: live provider API smoke tests (opt-in via DELEGATA_LIVE_MODEL_SMOKE=1)",
+]
+# Deselect live tests by default so normal pytest / CI never call provider APIs.
+addopts = "-m 'not live'"
+
+[tool.pyright]
+venvPath = "."
+venv = ".venv"
+pythonVersion = "3.10"

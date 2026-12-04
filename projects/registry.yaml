@@ -1,0 +1,12 @@
+# Project registry: maps project names (and capture tags) to repos and agents.
+#
+# Used by triage to auto-fill `project`, `org`, and `repo` on captured tasks.
+# `delegata init` copies this file into $DELEGATA_HOME and rewrites the
+# placeholder repo path to your checkout. A same-named file in the home
+# overrides this example. Validate with: delegata projects validate
+
+projects:
+  delegata:
+    repo: /path/to/delegata
+    default_agent: code-default
+    aliases: [task-system]

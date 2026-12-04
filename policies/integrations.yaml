@@ -1,0 +1,16 @@
+# Integration adapters (L3). All disabled by default; every adapter is
+# draft-only — a human performs the actual send/merge.
+#
+# An adapter runs only when BOTH are true:
+#   1. It is enabled here
+#   2. The task's approval gate has been cleared (delegata approve for
+#      ops/high-risk tasks)
+
+slack-draft:
+  enabled: false      # writes message drafts to drafts/slack/; human sends
+
+email-draft:
+  enabled: false      # writes email drafts to drafts/email/; human sends
+
+github-draft:
+  enabled: false      # writes PR descriptions/patches to drafts/github/; human opens PR

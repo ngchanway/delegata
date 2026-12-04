@@ -1,0 +1,142 @@
+# Delegata
+
+Delegata is a local, markdown-first personal clone. You talk to a lead agent, it plans and delegates to specialist agents, and the work stays in markdown files on your machine. Adapters only write drafts. Approval gates are policy rules, not model judgement.
+
+Personal notes, tasks, and client-specific agents live in `$DELEGATA_HOME` (default `~/.delegata`), outside this repository. The repository holds the program and generic examples.
+
+## Prerequisites
+
+- Python 3.10 or newer (CI uses 3.11). The floor is `requires-python` in `pyproject.toml`.
+- [uv](https://docs.astral.sh/uv/). After the official installer, put `uv` on your `PATH` (for example `source $HOME/.local/bin/env`, or open a new shell). See the [uv install docs](https://docs.astral.sh/uv/getting-started/installation/).
+- `git`
+
+## Quick start
+
+`$DELEGATA_HOME` defaults to `~/.delegata` when unset. Paths below use that default unless you set the variable or passed `--path` to `init`.
+
+```bash
+git clone https://github.com/ngchanway/delegata.git
+cd delegata
+uv sync --group dev
+uv run delegata init
+uv run delegata capture "Summarise this repository in three bullets"
+uv run delegata triage
+uv run delegata status
+uv run delegata run --dry-run
+```
+
+Then run `uv run delegata doctor`. Before a key is set it reports one problem, "At least one engine configured"; that is expected, and the command exits with code 1.
+
+`delegata init` creates `~/.delegata` (including a starter `.env`), copies the example memory files and project registry, and rewrites the example repo path to this checkout. To use another directory:
+
+```bash
+uv run delegata init --path ~/somewhere/delegata-home
+```
+
+That path is saved in `$XDG_CONFIG_HOME/delegata/config.yaml` (default `~/.config/delegata/config.yaml`). If `DELEGATA_HOME` is set, it wins over the config file.
+
+A dry run does not call a model. To run a task for real, set a key (tests never need one). Any of these work:
+
+```bash
+# Interactive prompt (needs a TTY):
+uv run delegata config credentials set GEMINI_API_KEY
+
+# One shell only:
+export GEMINI_API_KEY=...
+
+# Persist in the home .env that init created (uncomment the key you use):
+# edit ~/.delegata/.env   # or the path you passed to init --path
+uv run delegata run
+```
+
+If a run fails, `uv run delegata status` shows the task as `blocked` (engine/API failure) or still `queued` (missing key / pre-flight), with the reason and the run log under `~/.delegata/runs/` (or `$DELEGATA_HOME/runs/` if you set the variable).
+
+## Where things live
+
+| In the repository | In `$DELEGATA_HOME` |
+|---|---|
+| Code, generic agents, skills, policies, evals | Your tasks, memory, runs, sessions, traces, drafts, logs |
+| `projects/delegata.md` and an example `projects/registry.yaml` | Your registry and project notes. A same-named file overrides the example |
+| | Extra agents, skills, or policy files. A same-named file overrides the repo copy |
+
+`delegata doctor` prints the active home and the last successful daemon cycle.
+
+## Day to day
+
+```bash
+uv run delegata                  # talk to the clone
+uv run delegata chat --resume
+uv run delegata briefing
+uv run delegata approve <task-id>
+uv run delegata run --task <task-id>
+uv run delegata task done <task-id> --note "Looks good"
+uv run delegata doctor
+```
+
+Ops tasks, and any task whose text matches an external-action keyword or a sandbox denied pattern, stay blocked until you approve them. The daemon skips those tasks. See [docs/daemon.md](docs/daemon.md) for launchd and systemd.
+
+## Telegram (phone)
+
+Private long-polling bot for creating and managing tasks from text or English voice notes (local whisper.cpp). Setup and launchd: [docs/telegram.md](docs/telegram.md).
+
+```bash
+uv run delegata telegram setup --token '<token>' --allow <telegram-user-id>
+uv run delegata telegram start
+```
+
+## Layout of the checkout
+
+| Path | Purpose |
+|---|---|
+| `delegata/` | Python package and the Click CLI |
+| `agents/` | Generic runtime profiles (not coding-assistant instructions) |
+| `policies/` | Delegation rules, routing, sandbox, integrations |
+| `skills/` | Playbooks the lead agent can load |
+| `evals/` | Rubrics and golden cases |
+| `examples/home/` | Files `delegata init` copies into the home |
+| `docs/architecture.md` | How the pieces fit |
+| `AGENTS.md` | Instructions for coding assistants |
+
+## Task frontmatter
+
+```yaml
+---
+id: 2026-01-01-example
+title: Short title
+type: code | knowledge | ops
+status: inbox | queued | running | review | done | blocked
+priority: low | normal | high
+agent: code-default | research-default | ops-default
+project: delegata
+repo: /path/to/repo          # required for code; filled from the registry
+approval: required | auto
+created: 2026-01-01
+depends_on: []
+integrations: []             # optional, for example [slack-draft]
+---
+```
+
+## Development
+
+```bash
+uv run ruff format --check .
+uv run ruff check .
+uv run python -m pytest --cov=delegata --cov-report=term --cov-report=json
+uv run python scripts/check_coverage.py
+bash scripts/smoke.sh
+uv run delegata policy validate
+uv run python scripts/check_agents_md.py
+bash scripts/gitleaks.sh
+```
+
+Install the local git hooks (gitleaks before commit, ruff and pytest before push, and no direct push to `main`):
+
+```bash
+bash scripts/install-git-hooks.sh
+```
+
+Coding assistants should follow [AGENTS.md](AGENTS.md). `CLAUDE.md` imports it. Copilot on github.com reads [.github/copilot-instructions.md](.github/copilot-instructions.md).
+
+## License
+
+Apache License, Version 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).

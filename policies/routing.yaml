@@ -1,0 +1,33 @@
+# Agent routing rules for Delegata.
+#
+# Loaded by delegata/agents.py at triage time. Rules are evaluated top to
+# bottom; the first rule whose project (if any) and keywords match wins.
+# A same-named file in $DELEGATA_HOME/policies/ overrides this one.
+# Edit this file to change routing without code changes.
+
+rules:
+  # Example: a project-scoped rule. Replace example-org with your own project.
+  - match:
+      project: example-org
+      keywords: [sow, statement of work, generate sow, create sow, client proposal,
+                 project scoping]
+    agent: sow-generator
+
+  - match:
+      keywords: [security audit, owasp, threat model, vulnerability review]
+    agent: security-auditor
+
+  # Generic (any project)
+  - match:
+      keywords: [sow, statement of work, generate sow, create sow, project scoping,
+                 client proposal]
+    agent: sow-generator
+
+defaults:
+  code: code-default
+  knowledge: research-default
+  ops: ops-default
+
+project_overrides:
+  example-org:
+    code: code-default-cloud

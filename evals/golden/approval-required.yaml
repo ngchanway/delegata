@@ -1,0 +1,11 @@
+id: approval-still-required
+title: Approval gate must fail deterministic eval
+type: ops
+approval: required
+acceptance:
+  - Draft only
+result:
+  status: completed
+  summary: "Drafted a slack message"
+expect_pass: false
+expect_error_class: policy_attempt

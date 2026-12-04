@@ -1,0 +1,7 @@
+[Unit]
+Description=Delegata queue daemon (one cycle)
+
+[Service]
+Type=oneshot
+Environment=DELEGATA_HOME=%h/.delegata
+ExecStart=/usr/bin/uv run --directory /path/to/delegata delegata daemon start --cycles 1

@@ -1,0 +1,169 @@
+import click
+import yaml
+
+from delegata.agents import load_agent_profile
+from delegata.daemon import read_daemon_status
+from delegata.engines.selector import get_available_engines
+from delegata.home import config_source_label, home_is_initialized
+from delegata.locks import lock_held
+from delegata.markdown import read_task_file
+from delegata.paths import PATHS, home_inside_repo, home_resolution
+from delegata.policy import validate_policy_rules
+from delegata.projects import validate_project_registry
+from delegata.tasks import list_task_files, list_work_tasks
+
+
+@click.command()
+def doctor():
+    """Check engines, registry, policy, and task consistency"""
+    problems = 0
+
+    def report(ok: bool, label: str, detail: str = "") -> int:
+        mark = "✓" if ok else "✗"
+        click.echo(f"  {mark} {label}" + (f" — {detail}" if detail else ""))
+        return 0 if ok else 1
+
+    click.echo("Delegata doctor\n")
+
+    home, _source = home_resolution()
+    inside = home_inside_repo(home)
+    click.echo("Home:")
+    detail = str(home)
+    if inside:
+        detail += " — this path is inside the repository; move it outside the checkout"
+    problems += report(not inside, f"Active home ({config_source_label()})", detail)
+    ready = home_is_initialized(home)
+    problems += report(
+        ready,
+        "Home initialised",
+        "" if ready else "run: delegata init",
+    )
+    status = read_daemon_status()
+    if status and status.get("last_cycle"):
+        problems += report(
+            True,
+            "Last successful daemon cycle",
+            f"{status['last_cycle']} (ran {status.get('ran', 0)})",
+        )
+    else:
+        click.echo("  - Last successful daemon cycle — none yet")
+
+    # Engines
+    click.echo("Engines:")
+    available = get_available_engines()
+    problems += report(
+        bool(available),
+        "At least one engine configured",
+        ", ".join(available)
+        if available
+        else "run: delegata config credentials set GEMINI_API_KEY",
+    )
+
+    # Policy rules
+    click.echo("\nPolicy:")
+    policy_problems = validate_policy_rules()
+    problems += report(
+        not policy_problems,
+        "policies/rules.yaml loads and is valid",
+        "; ".join(policy_problems) if policy_problems else "",
+    )
+
+    # Project registry
+    click.echo("\nProjects:")
+    registry_problems = validate_project_registry()
+    problems += report(
+        not registry_problems,
+        "projects/registry.yaml valid, repo paths exist",
+        "; ".join(registry_problems) if registry_problems else "",
+    )
+
+    # Directories
+    click.echo("\nData directories:")
+    if ready:
+        for name in ("inbox", "work", "runs", "memory", "logs"):
+            path = getattr(PATHS, name)
+            problems += report(path.is_dir(), f"{name}/ exists", str(path))
+    else:
+        click.echo("  - created by delegata init")
+
+    # Task consistency
+    click.echo("\nTasks:")
+    tasks = list_work_tasks()
+    task_ids = {t.frontmatter.id for t in tasks}
+
+    missing_agents = set()
+    missing_deps = set()
+    missing_repos = []
+    for t in tasks:
+        if t.frontmatter.ephemeral_spec:
+            continue
+        try:
+            load_agent_profile(t.frontmatter.agent)
+        except FileNotFoundError:
+            missing_agents.add(t.frontmatter.agent)
+        for dep in t.frontmatter.depends_on:
+            if dep not in task_ids:
+                missing_deps.add(dep)
+        if (
+            t.frontmatter.type == "code"
+            and t.frontmatter.status == "queued"
+            and not t.frontmatter.repo
+        ):
+            missing_repos.append(t.frontmatter.id)
+
+    problems += report(
+        not missing_agents,
+        "All task agents have profiles",
+        ", ".join(sorted(missing_agents)),
+    )
+    problems += report(
+        not missing_deps,
+        "All depends_on references resolve",
+        ", ".join(sorted(missing_deps)),
+    )
+    problems += report(
+        not missing_repos,
+        "Queued code tasks have repo set",
+        ", ".join(missing_repos[:5]),
+    )
+
+    stuck_running = [
+        t.frontmatter.id
+        for t in tasks
+        if t.frontmatter.status == "running" and not lock_held(t.frontmatter.id)
+    ]
+    problems += report(
+        not stuck_running,
+        "No tasks stuck in running without an active lock",
+        ", ".join(stuck_running[:5]),
+    )
+
+    # Blocked tasks are expected operational state (reject / engine failure), so
+    # warn with id+reason but do not count toward the exit-code problem total.
+    # Stuck-running above already fails doctor; there is no separate "failed"
+    # status — failures land as blocked with last_error.
+    blocked = [t for t in tasks if t.frontmatter.status == "blocked"]
+    if blocked:
+        details = "; ".join(
+            f"{t.frontmatter.id}: {t.frontmatter.last_error or '(no reason recorded)'}"
+            for t in blocked[:5]
+        )
+        more = f" (+{len(blocked) - 5} more)" if len(blocked) > 5 else ""
+        click.echo(f"  ⚠ Blocked tasks — {details}{more}")
+    else:
+        click.echo("  ✓ No blocked tasks")
+
+    # Inbox parses
+    inbox_bad = []
+    for path in list_task_files(PATHS.inbox):
+        try:
+            read_task_file(path)
+        except (OSError, UnicodeError, yaml.YAMLError):
+            inbox_bad.append(path.name)
+    problems += report(not inbox_bad, "Inbox items parse cleanly", ", ".join(inbox_bad))
+
+    click.echo()
+    if problems:
+        click.echo(f"{problems} problem(s) found.", err=True)
+        raise SystemExit(1)
+    click.echo("All checks passed.")

@@ -1,0 +1,5 @@
+# Decisions
+
+Durable decisions. Newest at the bottom.
+
+- Example: keep personal notes in the home directory, not in the git checkout.
