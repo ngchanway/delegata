@@ -12,6 +12,7 @@ for the 0.x line. The version is the `version` field in `pyproject.toml`.
 
 - CI runs the test gate on Python 3.12, 3.13, 3.14 and 3.15. 3.15 is non-blocking until `cffi` and `pydantic-core` publish cp315 wheels. A final `test` job reports success when the required matrix legs and the secret scan have passed.
 - Ruff `target-version` is now `py312`, matching the new Python floor.
+- Upgrade `anthropic` from 2.12.0 to 2.17.0 and `openai` from 3.57.0 to 3.63.0. `httpx` stays at 0.28.1, the newest release that satisfies `python-telegram-bot` 22.8 (`httpx>=0.27,<0.29`). The `python-telegram-bot` constraint is now `>=22.8` so upgrades cannot downgrade it.
 
 ### Removed
 
