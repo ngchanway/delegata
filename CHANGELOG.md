@@ -8,60 +8,7 @@ for the 0.x line. The version is the `version` field in `pyproject.toml`.
 
 ## [Unreleased]
 
-### Changed
-
-- README prerequisites no longer say the repository is private or that cloning needs access. The quick start clones the public repo at `https://github.com/ngchanway/delegata.git`.
-- Install the staged public-release files: `SECURITY.md` and `CONTRIBUTING.md` at the repository root, issue templates in `.github/ISSUE_TEMPLATE/`. Remove `docs/public-release/`.
-- Example healthcare routing keywords use a generic "national health records" term in place of a country-specific system name.
-- Example and documentation wording is country-neutral: Country A/B, data-protection, and health ministry replace Singapore/Malaysia, PDPA, and MOH. Routing keywords, capture examples, and sample tests stay consistent.
-- `scripts/hooks/pre-push` describes itself as a local stand-in for, and complement to, a branch ruleset, not a private-repo stand-in.
-- `.gitignore` also ignores `*.sqlite`, `*.sqlite3`, and `*.db`.
-
-### Fixed
-
-- `delegata status` shows a short `last_error` (ERROR column) for `blocked` and `queued` tasks, matching the README claim that failed/pre-flight runs surface their reason. Uses the existing frontmatter field; no new storage schema.
-- `delegata briefing` prints the full blocked-task reason instead of hard-truncating at 70 characters.
-- `delegata doctor` warns on blocked tasks with id and reason (warn-only; does not change exit-code semantics). Stuck-running-without-lock remains a failing check.
-
-- Gemini clone tool-calling: preserve opaque `thought_signature` values from each response Part (function_call and text) through session JSON (base64) and put them back unchanged on the rebuilt Part. Fixes 400 `Function call is missing a thought_signature` on the next turn after a tool call. Old sessions without signatures still load locally (they may still 400 at the API).
-- Gemini message rebuild: warn (without logging signature bytes) when a stored `thought_signature` is malformed; split mixed `tool_result` + text into separate user Contents so Gemini does not reject the turn; resolve `function_response.name` from the matching `tool_use` id when a `tool_result` lacks `name`.
-- Fresh-install run path: do not mark a task `running` until the engine key check passes; pre-flight/config failures leave the task `queued`, engine failures set `blocked`. `delegata doctor` flags tasks stuck in `running` with no active lock. Missing keys print a short message (correct key name and `delegata config credentials set …`), not a traceback. Credential lookup is cached once per engine instance for preflight, run, and orchestrator retry. Run/dry-run headers show the resolved model id for the selected engine. `config credentials set` without a TTY fails clearly (suggesting `export` or `$DELEGATA_HOME/.env`) instead of GetPassWarning/Aborted. Failed runs print a one-line error reason next to the log path. Task ids and `created`/`captured` dates use the local calendar date.
-- README quick start: do not `cp` into `"$DELEGATA_HOME/.env"` when the variable is unset (init already creates `~/.delegata/.env`); note that `delegata doctor` exits 1 before a key is set; mention putting `uv` on `PATH` after the official installer; state plainly that the repo is private for now.
-
-### Changed
-
-- Default model aliases refreshed to current first-party IDs and prices (`models.py` is the source of truth): Claude `opus`/`sonnet`/`haiku` → `claude-opus-5-5` / `claude-sonnet-5-5` / `claude-haiku-5-5`; Gemini → `gemini-4-hydrogen` / `gemini-3.8-flash` / `gemini-3.5-flash-lite` (unknown-model fallback `gemini-3.8-flash`); Codex → `gpt-6.2-sol` / `gpt-6.1-terra` / `gpt-6-luna`. Retired IDs stay in the registry with corrected prices and empty aliases for old run-log costing. `delegata engines` model/cost lines are derived from the registry. Agent profiles: `sow-generator` uses `sonnet`, `security-auditor` uses `opus`. Gemini `gemini-3.8-flash` registry price is the post-promo standard ($1.50/$7.50); promo $0.75/$3.75 ends 31 Dec 2026. Cost-based engine order now prefers Codex over Gemini for the balanced default.
-- README quick start: prerequisites include `git` and private-repo access; doctor expectation before a key is set; credential setup via interactive prompt, `export`, or the home `.env`; troubleshooting for blocked/queued after a failed run.
-
-### Added
-
-- Opt-in live model smoke tests (`tests/integration/test_live_models.py`, marker `live`, requires `DELEGATA_LIVE_MODEL_SMOKE=1` plus provider keys). Deselected by default so normal pytest/CI never hit provider APIs. See docs/conventions.md.
-- Telegram bot (Phase 1): `delegata telegram setup` and `delegata telegram start` for private long polling, allow-listed user IDs, inline approve/reject/retry with double confirmation for high-risk tasks, confidential-project redaction, configurable daily briefing and quiet hours (defaults Asia/Singapore), and local English voice transcription via whisper.cpp. See [docs/telegram.md](docs/telegram.md) and `examples/launchd/com.delegata.telegram.plist`.
-
-- `$DELEGATA_HOME` (default `~/.delegata`) for personal state. Precedence is the `DELEGATA_HOME` environment variable, then `home:` in `$XDG_CONFIG_HOME/delegata/config.yaml`, then `~/.delegata`. `delegata init` scaffolds it from the shipped examples. A same-named file in the home overrides the repo default for agents, skills, policies, evals, and projects.
-- `AGENTS.md`, `CLAUDE.md`, and `.github/copilot-instructions.md`, checked in CI by `scripts/check_agents_md.py`.
-- Apache-2.0 `LICENSE` and `NOTICE`.
-- GitHub Actions pinned by commit SHA, with least-privilege permissions, concurrency, and a job timeout. Dependabot for uv and GitHub Actions. A pull request template and `.gitattributes`.
-- gitleaks in CI, plus `scripts/hooks/pre-commit` and `scripts/hooks/pre-push` (install with `scripts/install-git-hooks.sh`).
-- launchd and systemd examples for the polling daemon, a size cap on the daemon log, and a last-cycle stamp that `delegata doctor` reports.
-- `docs/architecture.md` and `docs/conventions.md`.
-
-### Changed
-
-- Personal state (memory, tasks, runs, sessions, traces, drafts, logs) is read from `$DELEGATA_HOME`, not from the checkout.
-- Shipped examples use placeholder names such as `example-org`. Credentials load from the home `.env`.
-- Ops tasks cannot be auto-approved or auto-completed by a policy overlay. Built-in sandbox denied patterns cannot be removed by an overlay.
-- Tests isolate `DELEGATA_HOME` and do not write trace files into the checkout.
-
-### Removed
-
-- Generated assistant context (`.cursorrules`, `.ai-instructions`, `.ai/`, `scripts/generate-context.py`, and the verify-context workflow), replaced by `AGENTS.md`.
-- The two implementation-summary notes. Their design notes live in `docs/architecture.md`. The user-facing history is this file.
-
-## [0.1.0]
-
-Historical notes for the orchestrator refactor and the L1–L3 readiness work. This version matches `pyproject.toml` and was not cut as a GitHub release.
-
+## [0.1.0] - 2026-12-04
 
 This release restructures the orchestrator, renames the `antigravity` engine to
 `gemini`, and ships the L1–L3 readiness track (review workflow, tool-capable
@@ -121,6 +68,49 @@ execution, scheduler daemon).
   summary), and `delegata doctor` (config/consistency checks).
 - **Test suite:** ~215 tests with per-module coverage gates
   (`scripts/check_coverage.py`) and a CI workflow.
+- Opt-in live model smoke tests (`tests/integration/test_live_models.py`, marker `live`, requires `DELEGATA_LIVE_MODEL_SMOKE=1` plus provider keys). Deselected by default so normal pytest/CI never hit provider APIs. See docs/conventions.md.
+- Telegram bot (Phase 1): `delegata telegram setup` and `delegata telegram start` for private long polling, allow-listed user IDs, inline approve/reject/retry with double confirmation for high-risk tasks, confidential-project redaction, configurable daily briefing and quiet hours (defaults Asia/Singapore), and local English voice transcription via whisper.cpp. See [docs/telegram.md](docs/telegram.md) and `examples/launchd/com.delegata.telegram.plist`.
+- `$DELEGATA_HOME` (default `~/.delegata`) for personal state. Precedence is the `DELEGATA_HOME` environment variable, then `home:` in `$XDG_CONFIG_HOME/delegata/config.yaml`, then `~/.delegata`. `delegata init` scaffolds it from the shipped examples. A same-named file in the home overrides the repo default for agents, skills, policies, evals, and projects.
+- `AGENTS.md`, `CLAUDE.md`, and `.github/copilot-instructions.md`, checked in CI by `scripts/check_agents_md.py`.
+- Apache-2.0 `LICENSE` and `NOTICE`.
+- GitHub Actions pinned by commit SHA, with least-privilege permissions, concurrency, and a job timeout. Dependabot for uv and GitHub Actions. A pull request template and `.gitattributes`.
+- gitleaks in CI, plus `scripts/hooks/pre-commit` and `scripts/hooks/pre-push` (install with `scripts/install-git-hooks.sh`).
+- launchd and systemd examples for the polling daemon, a size cap on the daemon log, and a last-cycle stamp that `delegata doctor` reports.
+- `docs/architecture.md` and `docs/conventions.md`.
+
+### Changed
+
+- README prerequisites no longer say the repository is private or that cloning needs access. The quick start clones the public repo at `https://github.com/ngchanway/delegata.git`.
+- Install the staged public-release files: `SECURITY.md` and `CONTRIBUTING.md` at the repository root, issue templates in `.github/ISSUE_TEMPLATE/`. Remove `docs/public-release/`.
+- Example healthcare routing keywords use a generic "national health records" term in place of a country-specific system name.
+- Example and documentation wording is country-neutral: Country A/B, data-protection, and health ministry replace Singapore/Malaysia, PDPA, and MOH. Routing keywords, capture examples, and sample tests stay consistent.
+- `scripts/hooks/pre-push` describes itself as a local stand-in for, and complement to, a branch ruleset, not a private-repo stand-in.
+- `.gitignore` also ignores `*.sqlite`, `*.sqlite3`, and `*.db`.
+- Default model aliases refreshed to current first-party IDs and prices (`models.py` is the source of truth): Claude `opus`/`sonnet`/`haiku` → `claude-opus-5-5` / `claude-sonnet-5-5` / `claude-haiku-5-5`; Gemini → `gemini-4-hydrogen` / `gemini-3.8-flash` / `gemini-3.5-flash-lite` (unknown-model fallback `gemini-3.8-flash`); Codex → `gpt-6.2-sol` / `gpt-6.1-terra` / `gpt-6-luna`. Retired IDs stay in the registry with corrected prices and empty aliases for old run-log costing. `delegata engines` model/cost lines are derived from the registry. Agent profiles: `sow-generator` uses `sonnet`, `security-auditor` uses `opus`. Gemini `gemini-3.8-flash` registry price is the post-promo standard ($1.50/$7.50); promo $0.75/$3.75 ends 31 Dec 2026. Cost-based engine order now prefers Codex over Gemini for the balanced default.
+- README quick start: prerequisites include `git`; doctor expectation before a key is set; credential setup via interactive prompt, `export`, or the home `.env`; troubleshooting for blocked/queued after a failed run.
+- Personal state (memory, tasks, runs, sessions, traces, drafts, logs) is read from `$DELEGATA_HOME`, not from the checkout.
+- Shipped examples use placeholder names such as `example-org`. Credentials load from the home `.env`.
+- Ops tasks cannot be auto-approved or auto-completed by a policy overlay. Built-in sandbox denied patterns cannot be removed by an overlay.
+- Tests isolate `DELEGATA_HOME` and do not write trace files into the checkout.
+
+### Removed
+
+- Generated assistant context (`.cursorrules`, `.ai-instructions`, `.ai/`, `scripts/generate-context.py`, and the verify-context workflow), replaced by `AGENTS.md`.
+- The two implementation-summary notes. Their design notes live in `docs/architecture.md`. The user-facing history is this file.
+
+### Fixed
+
+- `delegata status` shows a short `last_error` (ERROR column) for `blocked` and `queued` tasks, matching the README claim that failed/pre-flight runs surface their reason. Uses the existing frontmatter field; no new storage schema.
+- `delegata briefing` prints the full blocked-task reason instead of hard-truncating at 70 characters.
+- `delegata doctor` warns on blocked tasks with id and reason (warn-only; does not change exit-code semantics). Stuck-running-without-lock remains a failing check.
+- Gemini clone tool-calling: preserve opaque `thought_signature` values from each response Part (function_call and text) through session JSON (base64) and put them back unchanged on the rebuilt Part. Fixes 400 `Function call is missing a thought_signature` on the next turn after a tool call. Old sessions without signatures still load locally (they may still 400 at the API).
+- Gemini message rebuild: warn (without logging signature bytes) when a stored `thought_signature` is malformed; split mixed `tool_result` + text into separate user Contents so Gemini does not reject the turn; resolve `function_response.name` from the matching `tool_use` id when a `tool_result` lacks `name`.
+- Fresh-install run path: do not mark a task `running` until the engine key check passes; pre-flight/config failures leave the task `queued`, engine failures set `blocked`. `delegata doctor` flags tasks stuck in `running` with no active lock. Missing keys print a short message (correct key name and `delegata config credentials set …`), not a traceback. Credential lookup is cached once per engine instance for preflight, run, and orchestrator retry. Run/dry-run headers show the resolved model id for the selected engine. `config credentials set` without a TTY fails clearly (suggesting `export` or `$DELEGATA_HOME/.env`) instead of GetPassWarning/Aborted. Failed runs print a one-line error reason next to the log path. Task ids and `created`/`captured` dates use the local calendar date.
+- README quick start: do not `cp` into `"$DELEGATA_HOME/.env"` when the variable is unset (init already creates `~/.delegata/.env`); note that `delegata doctor` exits 1 before a key is set; mention putting `uv` on `PATH` after the official installer.
+
+### Security
+
+- Dependency updates on 4 December 2026: `pyasn1` 0.6.3 to 0.6.5, `urllib3` 2.7.0 to 2.8.0, `certifi` 2026.5.20 to 2026.10.18, `anyio` 4.13.0 to 4.14.2, and `cryptography` 48.0.0 to 50.0.0.
 
 ### Migration guide
 
@@ -133,3 +123,6 @@ execution, scheduler daemon).
    execute tools in a repo; everything else should be `runtime: advisory`.
 5. Optionally store your key under `GEMINI_API_KEY` (the old
    `ANTIGRAVITY_API_KEY` is still read as a fallback).
+
+[Unreleased]: https://github.com/ngchanway/delegata/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/ngchanway/delegata/releases/tag/v0.1.0
