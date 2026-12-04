@@ -1,5 +1,6 @@
 import datetime
 from pathlib import Path
+from typing import Any
 
 import frontmatter
 
@@ -265,7 +266,7 @@ def create_task_from_text(
     title: str | None = None,
     body: str | None = None,
     acceptance: list[str] | None = None,
-    ephemeral_spec: dict | None = None,
+    ephemeral_spec: dict[str, Any] | None = None,
 ) -> TaskFile:
     """Create a queued work item, inferring type/agent/repo like triage.
 

@@ -1,6 +1,7 @@
 """Spawn isolated specialists. Depth 1. Structured summaries only."""
 
 import asyncio
+from typing import Any
 
 from .eval import evaluate_run
 from .markdown import _as_list, write_task_file
@@ -17,7 +18,7 @@ REQUIRED_BRIEF = ("objective", "output_format", "boundaries", "project", "accept
 _spawn_sem = asyncio.Semaphore(MAX_CONCURRENT)
 
 
-def _validate_brief(args: dict) -> str | None:
+def _validate_brief(args: dict[str, Any]) -> str | None:
     missing = [key for key in REQUIRED_BRIEF if not args.get(key)]
     if missing:
         return f"Incomplete brief; missing: {', '.join(missing)}"
@@ -34,13 +35,13 @@ def _structured_result(
     status: str,
     task_id: str | None,
     summary: str,
-    files_changed: list | None = None,
+    files_changed: list[str] | None = None,
     cost_usd: float = 0.0,
     run_id: str | None = None,
     confidence: float = 0.0,
     error_class: str | None = None,
-    extra: dict | None = None,
-) -> dict:
+    extra: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     payload = {
         "status": status,
         "task_id": task_id,
@@ -57,7 +58,7 @@ def _structured_result(
     return payload
 
 
-def wait_for_subagents(task_ids: list[str]) -> dict:
+def wait_for_subagents(task_ids: list[str]) -> dict[str, Any]:
     rows = []
     for task_id in task_ids:
         task = find_task_by_id(task_id)
@@ -75,12 +76,12 @@ def wait_for_subagents(task_ids: list[str]) -> dict:
 
 
 async def spawn_subagent(
-    args: dict,
+    args: dict[str, Any],
     *,
     session_id: str = "clone",
     critic_complete_fn=None,
     skip_critic: bool = True,
-) -> dict:
+) -> dict[str, Any]:
     """Create a work item and run it in isolation. Returns a structured summary."""
     problem = _validate_brief(args)
     if problem:
@@ -141,9 +142,9 @@ async def _run_with_eval(
     session_id: str,
     critic_complete_fn,
     skip_critic: bool,
-) -> dict:
+) -> dict[str, Any]:
     last_verdict = None
-    last_payload: dict | None = None
+    last_payload: dict[str, Any] | None = None
     last_score = -1.0
 
     for attempt in range(1 + MAX_FIX_RETRIES):

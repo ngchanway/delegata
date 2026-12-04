@@ -5,6 +5,7 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from .paths import PATHS
 
@@ -35,7 +36,7 @@ class Span:
     cost_usd: float = 0.0
     error_class: str | None = None
     detail: str = ""
-    extra: dict = field(default_factory=dict)
+    extra: dict[str, Any] = field(default_factory=dict)
 
 
 def traces_dir() -> Path:

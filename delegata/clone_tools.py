@@ -29,7 +29,7 @@ class ToolContext:
     ask_user: AskUserFn
     allow_spawn: bool = True
     last_turn_span_id: str | None = None
-    extra: dict = field(default_factory=dict)
+    extra: dict[str, Any] = field(default_factory=dict)
 
 
 def _json(data: Any) -> str:
@@ -244,7 +244,7 @@ async def execute_tool(name: str, arguments: dict[str, Any], ctx: ToolContext) -
         return _json({"error": str(exc)})
 
 
-def _list_tasks(args: dict, ctx: ToolContext) -> str:
+def _list_tasks(args: dict[str, Any], ctx: ToolContext) -> str:
     status = args.get("status")
     tasks = list_work_tasks()
     if status:
@@ -264,7 +264,7 @@ def _list_tasks(args: dict, ctx: ToolContext) -> str:
     return _json({"tasks": rows, "counts": summarize_by_status(list_work_tasks())})
 
 
-def _get_task(args: dict, ctx: ToolContext) -> str:
+def _get_task(args: dict[str, Any], ctx: ToolContext) -> str:
     task = find_task_by_id(args["task_id"])
     if not task:
         return _json({"error": f"Task not found: {args['task_id']}"})
@@ -286,7 +286,7 @@ def _get_task(args: dict, ctx: ToolContext) -> str:
     )
 
 
-def _briefing(args: dict, ctx: ToolContext) -> str:
+def _briefing(args: dict[str, Any], ctx: ToolContext) -> str:
     from .runlogs import list_run_logs
     from .traces import list_spans, pass_rate, summarize_failures
 
@@ -318,7 +318,7 @@ def _briefing(args: dict, ctx: ToolContext) -> str:
     )
 
 
-def _create_task(args: dict, ctx: ToolContext) -> str:
+def _create_task(args: dict[str, Any], ctx: ToolContext) -> str:
     task = create_task_from_text(
         args["text"],
         project=args.get("project"),
@@ -342,7 +342,7 @@ def _create_task(args: dict, ctx: ToolContext) -> str:
     )
 
 
-async def _run_task(args: dict, ctx: ToolContext) -> str:
+async def _run_task(args: dict[str, Any], ctx: ToolContext) -> str:
     from .run import run_task
 
     task = find_task_by_id(args["task_id"])
@@ -373,7 +373,7 @@ async def _run_task(args: dict, ctx: ToolContext) -> str:
     )
 
 
-def _approve_task(args: dict, ctx: ToolContext) -> str:
+def _approve_task(args: dict[str, Any], ctx: ToolContext) -> str:
     task = approve_task(args["task_id"])
     if not task:
         return _json({"error": f"Task not found: {args['task_id']}"})
@@ -386,14 +386,14 @@ def _approve_task(args: dict, ctx: ToolContext) -> str:
     )
 
 
-def _complete_task(args: dict, ctx: ToolContext) -> str:
+def _complete_task(args: dict[str, Any], ctx: ToolContext) -> str:
     task = complete_task(args["task_id"], args.get("note"))
     if not task:
         return _json({"error": f"Task not found: {args['task_id']}"})
     return _json({"id": task.frontmatter.id, "status": task.frontmatter.status})
 
 
-def _list_agents(args: dict, ctx: ToolContext) -> str:
+def _list_agents(args: dict[str, Any], ctx: ToolContext) -> str:
     names = list_available_agents()
     rows = []
     for name in names:
@@ -412,7 +412,7 @@ def _list_agents(args: dict, ctx: ToolContext) -> str:
     return _json({"agents": rows, "skills": list_skills(), "memory": list_memory()})
 
 
-def _load_skill(args: dict, ctx: ToolContext) -> str:
+def _load_skill(args: dict[str, Any], ctx: ToolContext) -> str:
     skill = load_skill(args["name"])
     return _json(
         {
@@ -423,21 +423,21 @@ def _load_skill(args: dict, ctx: ToolContext) -> str:
     )
 
 
-def _read_memory(args: dict, ctx: ToolContext) -> str:
+def _read_memory(args: dict[str, Any], ctx: ToolContext) -> str:
     return _json({"name": args["name"], "content": read_memory(args["name"])})
 
 
-def _append_memory(args: dict, ctx: ToolContext) -> str:
+def _append_memory(args: dict[str, Any], ctx: ToolContext) -> str:
     path = append_memory(args["name"], args["text"])
     return _json({"ok": True, "path": path})
 
 
-def _ask_user(args: dict, ctx: ToolContext) -> str:
+def _ask_user(args: dict[str, Any], ctx: ToolContext) -> str:
     answer = ctx.ask_user(args["question"])
     return _json({"answer": answer})
 
 
-async def _spawn_subagent(args: dict, ctx: ToolContext) -> str:
+async def _spawn_subagent(args: dict[str, Any], ctx: ToolContext) -> str:
     if not ctx.allow_spawn:
         return _json(
             {
@@ -450,13 +450,13 @@ async def _spawn_subagent(args: dict, ctx: ToolContext) -> str:
     return _json(await spawn_subagent(args, session_id=ctx.session_id))
 
 
-def _wait_for_subagents(args: dict, ctx: ToolContext) -> str:
+def _wait_for_subagents(args: dict[str, Any], ctx: ToolContext) -> str:
     from .subagents import wait_for_subagents
 
     return _json(wait_for_subagents(args.get("task_ids") or []))
 
 
-def _label_turn(args: dict, ctx: ToolContext) -> str:
+def _label_turn(args: dict[str, Any], ctx: ToolContext) -> str:
     verdict = str(args.get("verdict") or "").lower()
     reason = args.get("reason") or ""
     error_class = None if verdict == "good" else "user_reject"

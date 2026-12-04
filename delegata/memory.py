@@ -21,7 +21,7 @@ def memory_path(name: str) -> Path:
     return memory_dir() / f"{stem}.md"
 
 
-def list_memory() -> list[dict]:
+def list_memory() -> list[dict[str, str]]:
     """Short descriptions for the clone system prompt (progressive disclosure)."""
     items = []
     for stem in MEMORY_FILES:

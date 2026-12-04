@@ -37,7 +37,7 @@ def _parse_skill(path: Path) -> Skill:
     return Skill(name=path.stem, description=description, body=body, path=path)
 
 
-def list_skills() -> list[dict]:
+def list_skills() -> list[dict[str, str]]:
     items = []
     for path in PATHS.iter_layered("skills", "*.md"):
         skill = _parse_skill(path)

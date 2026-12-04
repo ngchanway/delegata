@@ -1,5 +1,6 @@
 import base64
 import logging
+from typing import Any
 
 from google import genai
 from google.genai import types
@@ -75,8 +76,8 @@ class GeminiEngine(BaseRetryEngine):
         *,
         model: str,
         system: str,
-        messages: list,
-        tools: list,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
         max_tokens: int = 8192,
     ):
         """One tool-calling turn for the clone lead agent (Gemini function calling)."""
@@ -87,7 +88,7 @@ class GeminiEngine(BaseRetryEngine):
         client = genai.Client(api_key=api_key)
 
         contents = _gemini_contents_from_messages(messages)
-        config_kwargs: dict = {
+        config_kwargs: dict[str, Any] = {
             "temperature": 0.7,
             "max_output_tokens": max_tokens,
             "system_instruction": system,
@@ -227,7 +228,7 @@ def _attach_thought_signature(
     return part
 
 
-def _tool_use_id_to_name(messages: list) -> dict[str, str]:
+def _tool_use_id_to_name(messages: list[dict[str, Any]]) -> dict[str, str]:
     """Map tool_use block ids to function names from earlier assistant turns."""
     mapping: dict[str, str] = {}
     for msg in messages:
@@ -263,7 +264,9 @@ def _resolve_function_response_name(
     return "tool"
 
 
-def _gemini_contents_from_messages(messages: list) -> list:
+def _gemini_contents_from_messages(
+    messages: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
     """Flatten Anthropic-shaped messages into Gemini contents.
 
     Thought signatures are returned on the same Part that carried them.

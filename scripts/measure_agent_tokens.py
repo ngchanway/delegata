@@ -2,11 +2,12 @@
 """Measure token count for all agent files."""
 
 from pathlib import Path
+from typing import Any
 
 import tiktoken
 
 
-def measure_agent(agent_path: Path) -> dict:
+def measure_agent(agent_path: Path) -> dict[str, Any]:
     """Measure token count for an agent file."""
     enc = tiktoken.encoding_for_model("gpt-4")
     content = agent_path.read_text()
@@ -27,7 +28,7 @@ def main():
         print("Error: agents/ directory not found")
         return
 
-    results: list[dict] = []
+    results: list[dict[str, Any]] = []
     for agent_file in agents_dir.glob("*.md"):
         # Skip template
         if agent_file.stem == "TEMPLATE":

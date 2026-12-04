@@ -14,7 +14,7 @@ import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from .engines.constants import ENGINES, canonical_engine_name
 from .engines.models import get_models_by_engine
@@ -28,7 +28,7 @@ class EnginePreferenceConfig:
     engine_preference: list[str]
     engine_exclude: list[str]
     ordering_strategy: Literal["explicit", "auto-cost"]
-    cost_optimization: dict
+    cost_optimization: dict[str, Any]
     source: Literal["agent", "project", "user", "env", "default"]
 
 
@@ -86,7 +86,7 @@ def user_config_path() -> Path:
     return PATHS.home / "engine-prefs.json"
 
 
-def _load_json_config(config_path: Path) -> dict | None:
+def _load_json_config(config_path: Path) -> dict[str, Any] | None:
     if config_path.exists():
         try:
             return json.loads(config_path.read_text())
@@ -95,18 +95,18 @@ def _load_json_config(config_path: Path) -> dict | None:
     return None
 
 
-def load_project_config() -> dict | None:
+def load_project_config() -> dict[str, Any] | None:
     """Load project-level config from .delegata/engine-prefs.json"""
     return _load_json_config(project_config_path())
 
 
-def load_user_config() -> dict | None:
+def load_user_config() -> dict[str, Any] | None:
     """Load user-level config from ``$DELEGATA_HOME/engine-prefs.json``."""
     return _load_json_config(user_config_path())
 
 
 def save_engine_preference_config(
-    config_data: dict, scope: Literal["project", "user"] = "user"
+    config_data: dict[str, Any], scope: Literal["project", "user"] = "user"
 ) -> Path:
     """Persist engine preference config; returns the path written."""
     config_path = project_config_path() if scope == "project" else user_config_path()
@@ -126,7 +126,7 @@ def delete_engine_preference_config(
     return None
 
 
-def load_env_config() -> dict | None:
+def load_env_config() -> dict[str, Any] | None:
     """Load config from environment variables."""
     pref = os.getenv("DELEGATA_ENGINE_PREFERENCE")
     exclude = os.getenv("DELEGATA_ENGINE_EXCLUDE")
