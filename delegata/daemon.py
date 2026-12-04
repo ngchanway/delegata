@@ -151,7 +151,7 @@ class Daemon:
     async def _sleep(self) -> None:
         try:
             await asyncio.wait_for(self._stop_event.wait(), timeout=self.interval)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             pass
 
     async def run(self) -> None:

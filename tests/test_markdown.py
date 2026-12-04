@@ -143,7 +143,7 @@ def test_slugify_uses_local_date_not_utc(monkeypatch):
         datetime.datetime(
             2026, 12, 1, 0, 30, tzinfo=datetime.timezone(datetime.timedelta(hours=8))
         )
-        .astimezone(datetime.timezone.utc)
+        .astimezone(datetime.UTC)
         .date()
         .isoformat()
     )

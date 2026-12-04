@@ -2,7 +2,7 @@
 
 ## Python Style
 
-**Version**: 3.10+ (use modern type hints)
+**Version**: 3.12+ (use modern type hints)
 
 **Type Annotations**:
 ```python
@@ -10,7 +10,7 @@ from typing import Literal
 from dataclasses import dataclass
 from types import TypedDict
 
-# Prefer builtins and | unions (3.10+)
+# Prefer builtins and | unions
 def load(ids: list[str]) -> dict[str, str] | None:
     ...
 

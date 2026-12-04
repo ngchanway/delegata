@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, time, timezone
+from datetime import UTC, datetime, time
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .config import TelegramSettings
@@ -27,7 +27,7 @@ def zone(settings: TelegramSettings) -> ZoneInfo:
 
 def local_now(moment: datetime, settings: TelegramSettings) -> datetime:
     if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=timezone.utc)
+        moment = moment.replace(tzinfo=UTC)
     return moment.astimezone(zone(settings))
 
 

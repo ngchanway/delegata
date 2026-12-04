@@ -8,6 +8,15 @@ for the 0.x line. The version is the `version` field in `pyproject.toml`.
 
 ## [Unreleased]
 
+### Changed
+
+- CI runs the test gate on Python 3.12, 3.13, 3.14 and 3.15. 3.15 is non-blocking until `cffi` and `pydantic-core` publish cp315 wheels. A final `test` job reports success when the required matrix legs and the secret scan have passed.
+- Ruff `target-version` is now `py312`, matching the new Python floor.
+
+### Removed
+
+- Support for Python 3.10 and 3.11. The project now requires Python 3.12 or newer (`requires-python` in `pyproject.toml`).
+
 ## [0.1.0] - 2026-12-04
 
 This release restructures the orchestrator, renames the `antigravity` engine to

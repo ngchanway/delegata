@@ -88,7 +88,7 @@ def _preflight_engine(ctx: "RunContext"):
 
 def timestamp() -> str:
     return (
-        datetime.datetime.now(tz=datetime.timezone.utc)
+        datetime.datetime.now(tz=datetime.UTC)
         .isoformat()
         .replace(":", "-")
         .replace(".", "-")
@@ -141,7 +141,7 @@ run_id: {data.get("runId", "n/a")}
 agent_id: {data.get("agentId", "n/a")}
 engine: {data.get("engine", "n/a")}
 status: {data.get("status", "unknown")}
-created: {datetime.datetime.now(tz=datetime.timezone.utc).isoformat()}
+created: {datetime.datetime.now(tz=datetime.UTC).isoformat()}
 tokens_input: {data.get("tokens_input", 0)}
 tokens_output: {data.get("tokens_output", 0)}
 tokens_total: {data.get("tokens_total", 0)}
@@ -339,7 +339,7 @@ async def _execute_run(ctx: RunContext) -> RunResult:
     print(f"  engine:     {ctx.selected_engine}")
     print(f"  model:      {ctx.selected_model}")
 
-    started = datetime.datetime.now(tz=datetime.timezone.utc)
+    started = datetime.datetime.now(tz=datetime.UTC)
     try:
         result = await engine.run(task, runtime_profile, ctx.prompt)
 
@@ -358,9 +358,7 @@ async def _execute_run(ctx: RunContext) -> RunResult:
         reason = _one_line_error(str(exc))
         task.frontmatter.status = "blocked"
         task.frontmatter.last_error = reason
-        task.frontmatter.last_run = datetime.datetime.now(
-            tz=datetime.timezone.utc
-        ).isoformat()
+        task.frontmatter.last_run = datetime.datetime.now(tz=datetime.UTC).isoformat()
         write_task_file(task.path, task.frontmatter, task.body)
         print(f"\nRun failed: {reason}", file=sys.stderr)
         return RunResult(
@@ -370,17 +368,14 @@ async def _execute_run(ctx: RunContext) -> RunResult:
         )
 
     duration_ms = int(
-        (datetime.datetime.now(tz=datetime.timezone.utc) - started).total_seconds()
-        * 1000
+        (datetime.datetime.now(tz=datetime.UTC) - started).total_seconds() * 1000
     )
     result.setdefault("engine", ctx.selected_engine)
 
     if result.get("status") in ("error", "startup_error"):
         task.frontmatter.status = "blocked"
         task.frontmatter.last_error = result.get("error") or "Run failed"
-        task.frontmatter.last_run = datetime.datetime.now(
-            tz=datetime.timezone.utc
-        ).isoformat()
+        task.frontmatter.last_run = datetime.datetime.now(tz=datetime.UTC).isoformat()
         write_task_file(task.path, task.frontmatter, task.body)
 
         # Propagate block to dependent tasks
@@ -412,9 +407,7 @@ async def _execute_run(ctx: RunContext) -> RunResult:
     task.frontmatter.status = status_after_success(
         task.frontmatter.approval, task.frontmatter.type
     )
-    task.frontmatter.last_run = datetime.datetime.now(
-        tz=datetime.timezone.utc
-    ).isoformat()
+    task.frontmatter.last_run = datetime.datetime.now(tz=datetime.UTC).isoformat()
     task.frontmatter.last_error = None
     write_task_file(task.path, task.frontmatter, task.body)
 

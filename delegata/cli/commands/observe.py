@@ -13,10 +13,8 @@ def _created_within_days(created: str, days: int) -> bool:
     except (ValueError, TypeError):
         return False
     if created_dt.tzinfo is None:
-        created_dt = created_dt.replace(tzinfo=datetime.timezone.utc)
-    cutoff = datetime.datetime.now(tz=datetime.timezone.utc) - datetime.timedelta(
-        days=days
-    )
+        created_dt = created_dt.replace(tzinfo=datetime.UTC)
+    cutoff = datetime.datetime.now(tz=datetime.UTC) - datetime.timedelta(days=days)
     return created_dt >= cutoff
 
 
