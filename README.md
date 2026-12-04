@@ -6,7 +6,7 @@ Personal notes, tasks, and client-specific agents live in `$DELEGATA_HOME` (defa
 
 ## Prerequisites
 
-- Python 3.10 or newer (CI uses 3.11). The floor is `requires-python` in `pyproject.toml`.
+- Python 3.12 or newer (CI tests 3.12, 3.13, 3.14 and 3.15). The floor is `requires-python` in `pyproject.toml`.
 - [uv](https://docs.astral.sh/uv/). After the official installer, put `uv` on your `PATH` (for example `source $HOME/.local/bin/env`, or open a new shell). See the [uv install docs](https://docs.astral.sh/uv/getting-started/installation/).
 - `git`
 

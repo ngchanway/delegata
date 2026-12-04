@@ -4,7 +4,7 @@ import json
 import os
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -187,7 +187,7 @@ async def run_clone_turn(
     )
     system = build_system_prompt()
     final_text = ""
-    started = datetime.now(tz=timezone.utc)
+    started = datetime.now(tz=UTC)
 
     for _ in range(MAX_TURNS):
         session.turn_count += 1
@@ -278,7 +278,7 @@ async def run_clone_turn(
     else:
         final_text = "Turn cap reached (25). Stopping so we don't loop."
 
-    duration_ms = int((datetime.now(tz=timezone.utc) - started).total_seconds() * 1000)
+    duration_ms = int((datetime.now(tz=UTC) - started).total_seconds() * 1000)
     append_span(
         Span(
             session_id=session.session_id,

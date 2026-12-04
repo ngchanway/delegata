@@ -11,7 +11,7 @@ Delegata is a local, markdown-first Python CLI. A lead agent (`agents/clone.md`)
 
 ## Setup
 
-- Requires [uv](https://docs.astral.sh/uv/). CI uses Python 3.11; the declared floor is in `pyproject.toml`.
+- Requires [uv](https://docs.astral.sh/uv/). CI tests Python 3.12, 3.13, 3.14 and 3.15; the declared floor is in `pyproject.toml`.
 - Install: `uv sync --group dev`
 - First run: `uv run delegata init` creates `$DELEGATA_HOME` (default `~/.delegata`) from the shipped examples. Never point it inside the repo.
 - Credentials are only needed to run real engines, never for tests: `uv run delegata config credentials set <KEY>` (keyring), or copy `.env.example` to `$DELEGATA_HOME/.env`.
@@ -58,7 +58,7 @@ bash scripts/gitleaks.sh
 ## Conventions
 
 - Resolve every state or config path through `delegata/paths.py` (`PATHS`); never hard-code repo-relative state paths.
-- Python 3.10+ syntax: builtin generics, `X | None`, dataclasses or TypedDict (`delegata/types.py`), `pathlib.Path`.
+- Python 3.12+ syntax: builtin generics, `X | None`, dataclasses or TypedDict (`delegata/types.py`), `pathlib.Path`.
 - Click for CLI; errors to stderr with a non-zero exit code. No new heavy dependencies without a stated reason; add them with `uv add` and commit `uv.lock`.
 - Engines implement `BaseEngine` and return the documented result dict, including token and cost fields. Do not drop cost/token tracking.
 - Keep the task-file frontmatter format and existing CLI commands backward compatible.

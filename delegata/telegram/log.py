@@ -16,6 +16,6 @@ def log_event(message: str) -> None:
     """Record one operational line. Callers must not include message text."""
     path = log_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.datetime.now(tz=datetime.timezone.utc).isoformat()
+    stamp = datetime.datetime.now(tz=datetime.UTC).isoformat()
     with path.open("a", encoding="utf-8") as handle:
         handle.write(f"{stamp} {message}\n")

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -118,7 +118,7 @@ def test_high_risk_approve_requires_double_confirm(tmp_paths):
         user_id=7,
         chat_id=7,
         text=f"/approve {task.frontmatter.id}",
-        now=datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc),
+        now=datetime(2026, 6, 1, 12, 0, tzinfo=UTC),
     )
     assert any("High-risk" in reply.text for reply in first)
     unchanged = find_task_by_id(task.frontmatter.id)
@@ -129,7 +129,7 @@ def test_high_risk_approve_requires_double_confirm(tmp_paths):
         user_id=7,
         chat_id=7,
         text=f"/approve {task.frontmatter.id} confirm",
-        now=datetime(2026, 6, 1, 12, 1, tzinfo=timezone.utc),
+        now=datetime(2026, 6, 1, 12, 1, tzinfo=UTC),
     )
     assert any(
         "Approved" in reply.text or "confidential" in reply.text.lower()
@@ -151,7 +151,7 @@ def test_callback_confirm_double_tap(tmp_paths):
         user_id=3,
         chat_id=3,
         data=f"a:{token}",
-        now=datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc),
+        now=datetime(2026, 6, 1, 12, 0, tzinfo=UTC),
     )
     assert any("Confirm" in reply.text or "High-risk" in reply.text for reply in first)
     assert find_task_by_id(task.frontmatter.id).frontmatter.approval == "required"
@@ -160,7 +160,7 @@ def test_callback_confirm_double_tap(tmp_paths):
         user_id=3,
         chat_id=3,
         data=f"c:{token}",
-        now=datetime(2026, 6, 1, 12, 0, 30, tzinfo=timezone.utc),
+        now=datetime(2026, 6, 1, 12, 0, 30, tzinfo=UTC),
     )
     assert confirm
     assert find_task_by_id(task.frontmatter.id).frontmatter.approval == "auto"
@@ -169,7 +169,7 @@ def test_callback_confirm_double_tap(tmp_paths):
 def test_quiet_hours_hold_and_briefing(tmp_paths):
     _settings([5])
     # 23:30 SGT = 15:30 UTC
-    moment = datetime(2026, 6, 1, 15, 30, tzinfo=timezone.utc)
+    moment = datetime(2026, 6, 1, 15, 30, tzinfo=UTC)
     settings = load_settings()
     assert in_quiet_hours(moment, settings)
     assert should_deliver(False, moment, settings) is False
@@ -178,7 +178,7 @@ def test_quiet_hours_hold_and_briefing(tmp_paths):
     state = load_state()
     assert state.held
 
-    morning = datetime(2026, 6, 2, 0, 30, tzinfo=timezone.utc)  # 08:30 SGT
+    morning = datetime(2026, 6, 2, 0, 30, tzinfo=UTC)  # 08:30 SGT
     assert briefing_due(morning, settings, None)
     with patch("delegata.telegram.service.briefing_text", return_value="Briefing body"):
         outgoing = scheduled_messages(now=morning)
@@ -246,7 +246,7 @@ async def test_voice_transcription_mocked(tmp_paths, monkeypatch):
 def test_cross_path_text_then_button_confirm(tmp_paths):
     _settings([11])
     task = create_task_from_text("Send email to stakeholders", task_type="ops")
-    now = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
     first = handle_text(
         user_id=11,
         chat_id=11,
@@ -267,7 +267,7 @@ def test_cross_path_text_then_button_confirm(tmp_paths):
         user_id=11,
         chat_id=11,
         data=f"c:{token}",
-        now=datetime(2026, 6, 1, 12, 1, tzinfo=timezone.utc),
+        now=datetime(2026, 6, 1, 12, 1, tzinfo=UTC),
     )
     assert any("Approved" in reply.text for reply in confirm)
     assert find_task_by_id(task.frontmatter.id).frontmatter.approval == "auto"
@@ -282,7 +282,7 @@ def test_cross_path_button_then_text_confirm(tmp_paths):
         user_id=12,
         chat_id=12,
         data=f"a:{token}",
-        now=datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc),
+        now=datetime(2026, 6, 1, 12, 0, tzinfo=UTC),
     )
     assert any("High-risk" in reply.text for reply in first)
     assert find_task_by_id(task.frontmatter.id).frontmatter.approval == "required"
@@ -291,7 +291,7 @@ def test_cross_path_button_then_text_confirm(tmp_paths):
         user_id=12,
         chat_id=12,
         text=f"/approve {task.frontmatter.id} confirm",
-        now=datetime(2026, 6, 1, 12, 1, tzinfo=timezone.utc),
+        now=datetime(2026, 6, 1, 12, 1, tzinfo=UTC),
     )
     assert any("Approved" in reply.text for reply in second)
     assert find_task_by_id(task.frontmatter.id).frontmatter.approval == "auto"
@@ -306,7 +306,7 @@ def test_cancel_clears_pending_approval(tmp_paths):
         user_id=13,
         chat_id=13,
         data=f"a:{token}",
-        now=datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc),
+        now=datetime(2026, 6, 1, 12, 0, tzinfo=UTC),
     )
     assert task.frontmatter.id in load_state().pending
 
@@ -314,7 +314,7 @@ def test_cancel_clears_pending_approval(tmp_paths):
         user_id=13,
         chat_id=13,
         data=f"x:{token}",
-        now=datetime(2026, 6, 1, 12, 1, tzinfo=timezone.utc),
+        now=datetime(2026, 6, 1, 12, 1, tzinfo=UTC),
     )
     assert any("cancelled" in reply.text.lower() for reply in cancelled)
     assert task.frontmatter.id not in load_state().pending
@@ -324,7 +324,7 @@ def test_cancel_clears_pending_approval(tmp_paths):
         user_id=13,
         chat_id=13,
         data=f"c:{token}",
-        now=datetime(2026, 6, 1, 12, 2, tzinfo=timezone.utc),
+        now=datetime(2026, 6, 1, 12, 2, tzinfo=UTC),
     )
     assert any("Nothing to confirm" in reply.text for reply in orphan)
     assert find_task_by_id(task.frontmatter.id).frontmatter.approval == "required"
@@ -337,7 +337,7 @@ def test_high_risk_confirm_expires(tmp_paths):
 
     _settings([14])
     task = create_task_from_text("force push to main", task_type="ops")
-    start = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
+    start = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
     handle_text(
         user_id=14,
         chat_id=14,
@@ -361,14 +361,14 @@ def test_held_message_keeps_buttons_after_quiet_hours(tmp_paths):
     from delegata.telegram.service import Button
 
     _settings([15])
-    moment = datetime(2026, 6, 1, 15, 30, tzinfo=timezone.utc)  # 23:30 SGT
+    moment = datetime(2026, 6, 1, 15, 30, tzinfo=UTC)  # 23:30 SGT
     held = Outgoing(
         "Review this ops task",
         buttons=[[Button("Approve", "a:abcd1234"), Button("Reject", "r:abcd1234")]],
         urgent=False,
     )
     assert hold_outgoing(15, held, now=moment)
-    morning = datetime(2026, 6, 2, 0, 30, tzinfo=timezone.utc)  # 08:30 SGT
+    morning = datetime(2026, 6, 2, 0, 30, tzinfo=UTC)  # 08:30 SGT
     with patch(
         "delegata.telegram.service.briefing_due",
         return_value=False,
@@ -532,8 +532,8 @@ def test_stale_pending_cannot_approve_after_task_changes(tmp_paths):
     from delegata.tasks import approve_task, reject_task
 
     _settings([24])
-    now = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
-    later = datetime(2026, 6, 1, 12, 1, tzinfo=timezone.utc)
+    now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+    later = datetime(2026, 6, 1, 12, 1, tzinfo=UTC)
 
     rejected = create_task_from_text("email the whole company", task_type="ops")
     token = "aabb0011"
@@ -594,8 +594,8 @@ def test_reject_and_retry_clear_pending_before_confirm(tmp_paths):
     from delegata.tasks import reject_task
 
     _settings([31])
-    now = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
-    later = datetime(2026, 6, 1, 12, 1, tzinfo=timezone.utc)
+    now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+    later = datetime(2026, 6, 1, 12, 1, tzinfo=UTC)
 
     rejected = create_task_from_text("send email to the list", task_type="ops")
     handle_text(
@@ -659,8 +659,8 @@ def test_reject_and_retry_clear_pending_before_confirm(tmp_paths):
 
 def test_fingerprint_mismatch_refuses_confirm_after_body_edit(tmp_paths):
     _settings([32])
-    now = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
-    later = datetime(2026, 6, 1, 12, 1, tzinfo=timezone.utc)
+    now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+    later = datetime(2026, 6, 1, 12, 1, tzinfo=UTC)
     task = create_task_from_text("send slack update tonight", task_type="ops")
     handle_text(
         user_id=32,
@@ -690,7 +690,7 @@ def test_fingerprint_mismatch_refuses_confirm_after_body_edit(tmp_paths):
 
 def test_repeated_approve_keeps_original_deadline(tmp_paths):
     _settings([33])
-    start = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
+    start = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
     task = create_task_from_text("purchase new licenses", task_type="ops")
     handle_text(
         user_id=33,
@@ -704,7 +704,7 @@ def test_repeated_approve_keeps_original_deadline(tmp_paths):
         user_id=33,
         chat_id=33,
         text=f"/approve {task.frontmatter.id}",
-        now=datetime(2026, 6, 1, 12, 5, tzinfo=timezone.utc),
+        now=datetime(2026, 6, 1, 12, 5, tzinfo=UTC),
     )
     second = load_state().pending[task.frontmatter.id]
     assert second.until == first_until
@@ -714,7 +714,7 @@ def test_repeated_approve_keeps_original_deadline(tmp_paths):
             user_id=33,
             chat_id=33,
             text=f"/approve {task.frontmatter.id}",
-            now=datetime(2026, 6, 1, 12, 6, tzinfo=timezone.utc),
+            now=datetime(2026, 6, 1, 12, 6, tzinfo=UTC),
         )[0].text
     )
 
@@ -728,7 +728,7 @@ def test_cancel_without_pending_is_noop(tmp_paths):
         user_id=34,
         chat_id=34,
         data=f"x:{token}",
-        now=datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc),
+        now=datetime(2026, 6, 1, 12, 0, tzinfo=UTC),
     )
     assert any("Nothing to cancel" in reply.text for reply in replies)
     assert find_task_by_id(task.frontmatter.id).frontmatter.approval == "required"
@@ -744,7 +744,7 @@ def test_expired_pending_pruned_and_confirm_clears(tmp_paths):
     )
 
     _settings([35])
-    start = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
+    start = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
     task = create_task_from_text("force push the release", task_type="ops")
     handle_text(
         user_id=35,
@@ -809,7 +809,7 @@ def test_legacy_pending_without_fingerprint_refused(tmp_paths):
         user_id=36,
         chat_id=36,
         text=f"/approve {task.frontmatter.id} confirm",
-        now=datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc),
+        now=datetime(2026, 6, 1, 12, 0, tzinfo=UTC),
     )
     assert find_task_by_id(task.frontmatter.id).frontmatter.approval == "required"
     assert any("Nothing to confirm" in reply.text for reply in confirm)
@@ -831,7 +831,7 @@ def _non_high_risk_required(title: str = "Summarise the weekly notes"):
 
 def test_non_high_risk_required_approves_in_one_step(tmp_paths):
     _settings([41])
-    now = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
 
     typed = _non_high_risk_required("Document the routing rules")
     replies = handle_text(
@@ -858,7 +858,7 @@ def test_non_high_risk_required_approves_in_one_step(tmp_paths):
 
 def test_non_high_risk_auto_approve_is_noop(tmp_paths):
     _settings([42])
-    now = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
     task = create_task_from_text("Summarise the weekly notes", task_type="knowledge")
     assert task.frontmatter.approval == "auto"
     assert not is_high_risk(task)
@@ -901,7 +901,7 @@ def test_non_high_risk_typed_confirm_approves_but_confirm_button_needs_pending(
     A bare Confirm tap (`c:`) with nothing pending is a safe no-op.
     """
     _settings([43])
-    now = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
 
     typed = _non_high_risk_required("Analyse the coverage report")
     replies = handle_text(
@@ -931,7 +931,7 @@ def test_non_high_risk_typed_confirm_approves_but_confirm_button_needs_pending(
 
 def test_high_risk_confirm_without_prior_approve_is_noop(tmp_paths):
     _settings([44])
-    now = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
     task = create_task_from_text("send slack update to the team", task_type="ops")
     assert is_high_risk(task)
     assert task.frontmatter.approval == "required"
@@ -962,7 +962,7 @@ def test_confirm_at_until_boundary_succeeds_then_expires(tmp_paths):
     from datetime import timedelta
 
     _settings([45])
-    start = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
+    start = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
     at_deadline = create_task_from_text("deploy to production today", task_type="ops")
     handle_text(
         user_id=45,

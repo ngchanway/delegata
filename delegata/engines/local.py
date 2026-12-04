@@ -111,7 +111,7 @@ class LocalAgentEngine(BaseEngine):
             stdout, stderr = await asyncio.wait_for(
                 process.communicate(), timeout=timeout
             )
-        except asyncio.TimeoutError:
+        except TimeoutError:
             process.kill()
             await process.wait()
             return error(f"Local run exceeded max_runtime_seconds ({timeout}s)")

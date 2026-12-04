@@ -6,7 +6,7 @@ import hashlib
 import re
 import secrets
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from ..markdown import write_task_file
 from ..policy import task_blocked_by_policy
@@ -86,9 +86,9 @@ def _pending_key(task_id: str) -> str:
 
 def _now(moment: datetime | None) -> datetime:
     if moment is None:
-        return datetime.now(tz=timezone.utc)
+        return datetime.now(tz=UTC)
     if moment.tzinfo is None:
-        return moment.replace(tzinfo=timezone.utc)
+        return moment.replace(tzinfo=UTC)
     return moment
 
 

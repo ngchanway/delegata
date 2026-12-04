@@ -13,9 +13,21 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  test:
+  tests:
+    name: tests (${{ matrix.python-version }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # 3.15 is experimental until cffi and pydantic-core publish cp315 wheels.
+    # continue-on-error keeps a 3.15 failure from failing this job or the required test check.
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13", "3.14"]
+        experimental: [false]
+        include:
+          - python-version: "3.15"
+            experimental: true
+    continue-on-error: ${{ matrix.experimental }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -27,7 +39,11 @@ jobs:
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
-          python-version: "3.11"
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install libffi headers
+        if: matrix.experimental
+        run: sudo apt-get update && sudo apt-get install -y libffi-dev
 
       - name: Install dependencies
         run: uv sync --group dev
@@ -53,5 +69,31 @@ jobs:
       - name: Check AGENTS.md matches the repo
         run: uv run python scripts/check_agents_md.py
 
+  gitleaks:
+    name: gitleaks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
       - name: Secret scan
         run: bash scripts/gitleaks.sh
+
+  test:
+    name: test
+    if: always()
+    needs: [tests, gitleaks]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: All required jobs passed
+        run: |
+          set -euo pipefail
+          echo "tests=${{ needs.tests.result }}"
+          echo "gitleaks=${{ needs.gitleaks.result }}"
+          test "${{ needs.tests.result }}" = "success"
+          test "${{ needs.gitleaks.result }}" = "success"
