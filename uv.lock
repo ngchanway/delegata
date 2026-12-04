@@ -358,7 +358,7 @@ requires-dist = [
     { name = "openai", specifier = ">=1.0.0" },
     { name = "python-dotenv", specifier = ">=1.0.0" },
     { name = "python-frontmatter", specifier = ">=1.1.0" },
-    { name = "python-telegram-bot", specifier = ">=22.8" },
+    { name = "python-telegram-bot", specifier = ">=21" },
     { name = "pyyaml", specifier = ">=6.0.1" },
 ]
 

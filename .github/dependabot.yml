@@ -6,6 +6,11 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
+    # python-telegram-bot 22.x requires httpx<0.29. Drop this ignore once
+    # python-telegram-bot allows httpx 0.29 or newer.
+    ignore:
+      - dependency-name: httpx
+        versions: [">=0.29"]
     groups:
       uv-minor-and-patch:
         patterns:
