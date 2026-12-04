@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -40,7 +41,7 @@ from delegata.telegram.service import (
 )
 
 
-def _write_registry(tmp_path: Path, projects: dict) -> None:
+def _write_registry(tmp_path: Path, projects: dict[str, Any]) -> None:
     registry = tmp_path / "projects" / "registry.yaml"
     registry.parent.mkdir(parents=True, exist_ok=True)
     registry.write_text(

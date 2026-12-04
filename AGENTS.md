@@ -28,12 +28,13 @@ bash scripts/smoke.sh
 uv run delegata policy validate
 uv run python scripts/check_agents_md.py
 bash scripts/gitleaks.sh
+uv run basedpyright
 ```
 <!-- agents-md:commands:end -->
 
 - Auto-fix formatting and lint: `uv run ruff format .` then `uv run ruff check --fix .`
 - One test file or test: `uv run python -m pytest tests/test_policy.py -q` or `-k <name>`
-- Types (advisory until basedpyright is in CI): `uvx basedpyright` — do not add new type errors in files you touch.
+- Types: `uv run basedpyright` runs in the CI `typecheck` job, which feeds the required `test` check. Existing errors are recorded in `.basedpyright/baseline.json`, so CI fails on any new type error. Do not add new type errors. To shrink the baseline, fix baselined errors and run `uv run basedpyright --writebaseline` to rewrite it without them, then commit the updated file. basedpyright's warning-level rules are set to `hint` in `pyrightconfig.json`, so they neither fail CI nor enter the baseline.
 
 ## Architecture map
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -89,7 +90,7 @@ def write_home_config(home: Path) -> Path:
     """Record ``home:`` in the XDG config file. ``DELEGATA_HOME`` still wins."""
     path = config_file()
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload: dict = {}
+    payload: dict[str, Any] = {}
     if path.is_file():
         try:
             loaded = yaml.safe_load(path.read_text(encoding="utf-8")) or {}

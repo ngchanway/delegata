@@ -1,7 +1,7 @@
 """Hybrid evaluation: deterministic checks + isolated critic. Generator never self-grades."""
 
 import json
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -148,7 +148,7 @@ async def evaluate_with_critic(
     task: TaskFile,
     result: dict[str, Any],
     *,
-    complete_fn: Callable | None = None,
+    complete_fn: Callable[..., Awaitable[Any]] | None = None,
     session_id: str = "eval",
 ) -> EvalVerdict:
     """Layer B: isolated critic. complete_fn injected for tests."""
@@ -191,7 +191,7 @@ async def evaluate_run(
     task: TaskFile,
     result: dict[str, Any],
     *,
-    complete_fn: Callable | None = None,
+    complete_fn: Callable[..., Awaitable[Any]] | None = None,
     session_id: str = "eval",
     skip_critic: bool = False,
 ) -> EvalVerdict:
@@ -215,7 +215,7 @@ async def evaluate_run(
     )
 
 
-def load_golden_cases() -> list[dict]:
+def load_golden_cases() -> list[dict[str, Any]]:
     cases = []
     golden_paths = PATHS.iter_layered("evals", "golden/*.yaml") + PATHS.iter_layered(
         "evals", "golden/*.yml"
@@ -233,7 +233,7 @@ def load_golden_cases() -> list[dict]:
     return cases
 
 
-def run_golden_suite() -> list[dict]:
+def run_golden_suite() -> list[dict[str, Any]]:
     """Offline deterministic replay. No live API calls."""
     from .types import TaskFrontmatter
 

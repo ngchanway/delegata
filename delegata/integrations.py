@@ -10,6 +10,7 @@ import datetime
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -80,7 +81,7 @@ ADAPTERS: dict[str, IntegrationAdapter] = {
 }
 
 
-def load_integrations_config() -> dict:
+def load_integrations_config() -> dict[str, Any]:
     path = PATHS.resolve_layered("policies", "integrations.yaml")
     try:
         loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -91,7 +92,7 @@ def load_integrations_config() -> dict:
     return {}
 
 
-def adapter_enabled(name: str, config: dict | None = None) -> bool:
+def adapter_enabled(name: str, config: dict[str, Any] | None = None) -> bool:
     config = config if config is not None else load_integrations_config()
     return bool((config.get(name) or {}).get("enabled", False))
 

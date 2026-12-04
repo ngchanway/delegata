@@ -11,6 +11,7 @@ import json
 import os
 import re
 import signal
+from typing import Any
 
 from .agents import load_agent_profile
 from .deps import build_task_index, dependencies_satisfied
@@ -51,7 +52,7 @@ def record_daemon_cycle(*, ran: int, auto_done: int) -> None:
     (directory / "daemon-status.json").write_text(json.dumps(payload), encoding="utf-8")
 
 
-def read_daemon_status() -> dict | None:
+def read_daemon_status() -> dict[str, Any] | None:
     path = PATHS.logs / "daemon-status.json"
     if not path.is_file():
         return None

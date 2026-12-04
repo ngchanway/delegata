@@ -1,4 +1,5 @@
 import os
+from typing import Any
 
 from anthropic import (
     Anthropic,
@@ -98,8 +99,8 @@ class ClaudeEngine(BaseRetryEngine):
         *,
         model: str,
         system: str,
-        messages: list,
-        tools: list,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
         max_tokens: int = 8192,
     ):
         """One tool-calling turn for the clone lead agent."""
@@ -109,7 +110,7 @@ class ClaudeEngine(BaseRetryEngine):
         resolved = self._resolve_model(model)
         client = self._client(api_key)
 
-        kwargs: dict = {
+        kwargs: dict[str, Any] = {
             "model": resolved,
             "max_tokens": max_tokens,
             "system": system,
@@ -122,7 +123,7 @@ class ClaudeEngine(BaseRetryEngine):
 
         text_parts: list[str] = []
         tool_calls: list[ToolCall] = []
-        raw_content: list[dict] = []
+        raw_content: list[dict[str, Any]] = []
         for block in response.content:
             if block.type == "text":
                 text_parts.append(block.text or "")

@@ -1,4 +1,5 @@
 import re
+from typing import Any
 
 import yaml
 
@@ -8,7 +9,7 @@ from .types import Approval, TaskFile, TaskFrontmatter, TaskStatus, TaskType
 
 # Fallback rules used when policies/rules.yaml is missing or malformed.
 # Kept in sync with the shipped rules file.
-DEFAULT_RULES: dict = {
+DEFAULT_RULES: dict[str, Any] = {
     "type_inference": {
         "code": [
             "bug",
@@ -71,7 +72,7 @@ DEFAULT_RULES: dict = {
 }
 
 
-def load_policy_rules() -> dict:
+def load_policy_rules() -> dict[str, Any]:
     """Load policy rules from policies/rules.yaml, falling back to defaults."""
     rules_path = PATHS.resolve_layered("policies", "rules.yaml")
     try:
@@ -148,7 +149,7 @@ def validate_policy_rules() -> list[str]:
     return problems
 
 
-def _keyword_pattern(keywords: list[str]) -> re.Pattern:
+def _keyword_pattern(keywords: list[str]) -> re.Pattern[str]:
     escaped = [re.escape(kw) for kw in keywords]
     return re.compile(r"\b(" + "|".join(escaped) + r")\b", re.IGNORECASE)
 

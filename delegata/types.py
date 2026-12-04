@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Any, Literal
 
 TaskType = Literal["code", "knowledge", "ops"]
 TaskStatus = Literal["inbox", "queued", "running", "review", "done", "blocked"]
@@ -34,7 +34,7 @@ class TaskFrontmatter:
     )  # Adapters to run after success
     # Ephemeral specialist spec (role/preamble/runtime/output_contract) when
     # the clone spawns a one-off worker instead of a named agents/ profile.
-    ephemeral_spec: dict | None = None
+    ephemeral_spec: dict[str, Any] | None = None
     # Outcome contract: pass/fail criteria agreed before a spawn runs.
     acceptance: list[str] = field(default_factory=list)
 

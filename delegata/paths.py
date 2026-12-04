@@ -113,6 +113,28 @@ class Paths:
     directories the process was bound with so a test override is left intact.
     """
 
+    # Declared so type checkers know these directories exist. The annotations
+    # alone create no attributes; ``rebind()`` assigns them.
+    repo: Path
+    home: Path
+    # State directories (under home).
+    inbox: Path
+    work: Path
+    runs: Path
+    sessions: Path
+    traces: Path
+    drafts: Path
+    memory: Path
+    improvements: Path
+    logs: Path
+    # Layered directories (repo defaults, home overrides).
+    agents: Path
+    skills: Path
+    policies: Path
+    evals: Path
+    projects: Path
+    delegation_policy: Path
+
     def __init__(self) -> None:
         self.repo = REPO_ROOT
         self.home = DEFAULT_HOME
@@ -121,10 +143,22 @@ class Paths:
     def rebind(self) -> None:
         home = home_resolution()[0]
         self.home = home
-        for name in STATE_DIR_NAMES:
-            setattr(self, name, home / name)
-        for name in LAYERED_DIR_NAMES:
-            setattr(self, name, self.repo / name)
+        # Assigned explicitly (not via ``setattr`` in a loop) so type checkers
+        # see that every directory declared above is initialised.
+        self.inbox = home / "inbox"
+        self.work = home / "work"
+        self.runs = home / "runs"
+        self.sessions = home / "sessions"
+        self.traces = home / "traces"
+        self.drafts = home / "drafts"
+        self.memory = home / "memory"
+        self.improvements = home / "improvements"
+        self.logs = home / "logs"
+        self.agents = self.repo / "agents"
+        self.skills = self.repo / "skills"
+        self.policies = self.repo / "policies"
+        self.evals = self.repo / "evals"
+        self.projects = self.repo / "projects"
         self.delegation_policy = self.repo / "policies" / "delegation.md"
 
     def _canonical(self, name: str) -> Path:

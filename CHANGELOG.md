@@ -10,6 +10,8 @@ for the 0.x line. The version is the `version` field in `pyproject.toml`.
 
 ### Changed
 
+- CI now runs basedpyright (added to the dev dependencies) in a `typecheck` job that feeds the required `test` check. Existing type errors are recorded in `.basedpyright/baseline.json` (78 errors), so new type errors fail CI. basedpyright's warning-level rules are set to `hint` in `pyrightconfig.json` so warnings neither fail CI nor enter the baseline. `pyrightconfig.json` is now the only type-checker config; the duplicate `[tool.pyright]` section was removed from `pyproject.toml`.
+- Type fixes: `Paths` now declares and explicitly assigns its directory attributes (previously set with `setattr` in a loop), and bare `dict`, `list`, `Callable` and `Pattern` annotations now have type arguments. No behaviour change.
 - CI runs the test gate on Python 3.12, 3.13, 3.14 and 3.15. 3.15 is non-blocking until `cffi` and `pydantic-core` publish cp315 wheels. A final `test` job reports success when the required matrix legs and the secret scan have passed.
 - Ruff `target-version` is now `py312`, matching the new Python floor.
 - Upgrade `anthropic` from 2.12.0 to 2.17.0 and `openai` from 3.57.0 to 3.63.0. `httpx` stays at 0.28.1, the newest release that satisfies `python-telegram-bot` 22.8 (`httpx>=0.27,<0.29`). Dependabot is set to ignore `httpx` 0.29 and above until `python-telegram-bot` allows it, so a grouped upgrade cannot downgrade telegram the way #1 did.

@@ -1,13 +1,14 @@
 """Project registry: resolves capture tags and project names to repos/agents."""
 
 from pathlib import Path
+from typing import Any
 
 import yaml
 
 from .paths import PATHS
 
 
-def load_project_registry() -> dict[str, dict]:
+def load_project_registry() -> dict[str, dict[str, Any]]:
     """Load projects/registry.yaml. Returns {} when missing or malformed."""
     registry_path = PATHS.resolve_layered("projects", "registry.yaml")
     try:

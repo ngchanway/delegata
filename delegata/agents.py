@@ -1,5 +1,6 @@
 import os
 import re
+from typing import Any
 
 import yaml
 
@@ -18,7 +19,7 @@ DEFAULT_AGENT_BY_TYPE: dict[str, str] = {
 PROJECT_AGENT_OVERRIDES: dict[str, dict[str, str]] = {}
 
 
-def load_routing_rules() -> dict:
+def load_routing_rules() -> dict[str, Any]:
     """Load agent routing rules from policies/routing.yaml, falling back to defaults."""
     routing_path = PATHS.resolve_layered("policies", "routing.yaml")
     try:
@@ -34,7 +35,7 @@ def load_routing_rules() -> dict:
     }
 
 
-def parse_agent_frontmatter(raw: str) -> dict:
+def parse_agent_frontmatter(raw: str) -> dict[str, Any]:
     """Extract YAML frontmatter from agent markdown"""
     fm_match = re.match(r"^---\s*\n(.*?)\n---\s*\n", raw, re.DOTALL)
     if not fm_match:
@@ -141,7 +142,7 @@ def extract_section(content: str, heading: str) -> str:
     return match.group(1).strip() if match else ""
 
 
-def parse_runtime_block(section: str) -> dict:
+def parse_runtime_block(section: str) -> dict[str, Any]:
     runtime_match = re.search(r"runtime:\s*(\w+)", section, re.IGNORECASE)
     cwd_match = re.search(r"cwd:\s*(.+)", section, re.IGNORECASE)
     model_match = re.search(r"model:\s*(\S+)", section, re.IGNORECASE)
@@ -214,7 +215,9 @@ def resolve_cwd(profile: AgentProfile, task_repo: str | None = None) -> str:
     return cwd
 
 
-def profile_from_ephemeral(spec: dict, name: str = "ephemeral") -> AgentProfile:
+def profile_from_ephemeral(
+    spec: dict[str, Any], name: str = "ephemeral"
+) -> AgentProfile:
     """Build an AgentProfile from a clone-spawned ephemeral specialist spec."""
     runtime_val: RuntimeKind = "advisory"
     runtime_raw = str(spec.get("runtime") or "advisory").lower()

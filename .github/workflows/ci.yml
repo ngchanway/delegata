@@ -83,10 +83,34 @@ jobs:
       - name: Secret scan
         run: bash scripts/gitleaks.sh
 
+  typecheck:
+    name: typecheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: uv sync --group dev
+
+      # Fails on any error not in .basedpyright/baseline.json. In CI the
+      # baseline is locked, so it also fails if the baseline is out of date.
+      - name: Type check (basedpyright, with baseline)
+        run: uv run basedpyright
+
   test:
     name: test
     if: always()
-    needs: [tests, gitleaks]
+    needs: [tests, gitleaks, typecheck]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -95,5 +119,7 @@ jobs:
           set -euo pipefail
           echo "tests=${{ needs.tests.result }}"
           echo "gitleaks=${{ needs.gitleaks.result }}"
+          echo "typecheck=${{ needs.typecheck.result }}"
           test "${{ needs.tests.result }}" = "success"
           test "${{ needs.gitleaks.result }}" = "success"
+          test "${{ needs.typecheck.result }}" = "success"
