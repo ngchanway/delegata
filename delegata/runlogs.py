@@ -26,7 +26,15 @@ class RunLog:
 
 
 def _to_int(value: object) -> int:
-    """``int(value or 0)`` for frontmatter values; raises like ``int()`` on bad types."""
+    """``int(value or 0)`` for frontmatter values.
+
+    python-frontmatter loads YAML with ``yaml.SafeLoader``, so values are plain
+    YAML types: int, float, str, bool, None, date/datetime, list or dict (never
+    custom objects with ``__int__``). Falsy values give 0; numbers (bool
+    included) and numeric strings (and bytes) are converted; anything else
+    raises ``TypeError``, as ``int()`` did for those types. A non-numeric string
+    raises ``ValueError``, also as before.
+    """
     if not value:
         return 0
     if isinstance(value, (int, float, str, bytes)):
@@ -35,7 +43,12 @@ def _to_int(value: object) -> int:
 
 
 def _to_float(value: object) -> float:
-    """``float(value or 0.0)`` for frontmatter values; raises like ``float()``."""
+    """``float(value or 0.0)`` for frontmatter values.
+
+    Same contract as ``_to_int`` (SafeLoader-only YAML types): falsy values give
+    0.0; numbers, numeric strings and bytes are converted; anything else raises
+    ``TypeError``, as ``float()`` did for those types.
+    """
     if not value:
         return 0.0
     if isinstance(value, (int, float, str, bytes)):

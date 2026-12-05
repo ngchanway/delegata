@@ -2,8 +2,9 @@
 
 from pathlib import Path
 
+import frontmatter
 import pytest
-from delegata.runlogs import _parse_run_log
+from delegata.runlogs import _parse_run_log, _to_float, _to_int
 
 
 def _write(path: Path, frontmatter: str) -> Path:
@@ -58,3 +59,37 @@ def test_parse_run_log_non_numeric_value_raises(tmp_path):
 
 def test_parse_run_log_unreadable_file_returns_none(tmp_path):
     assert _parse_run_log(tmp_path / "missing.md") is None
+
+
+def _old_int(value):
+    return int(value or 0)
+
+
+def _old_float(value):
+    return float(value or 0.0)
+
+
+@pytest.mark.parametrize(
+    ("helper", "old"), [(_to_int, _old_int), (_to_float, _old_float)]
+)
+@pytest.mark.parametrize("yaml_value", ["true", "false", "2026-12-05"])
+def test_helpers_match_previous_conversion_for_yaml_scalars(helper, old, yaml_value):
+    """YAML bool and date (as SafeLoader produces them) behave as int()/float() did."""
+    value = frontmatter.loads(f"---\nv: {yaml_value}\n---\n").metadata["v"]
+    try:
+        expected = old(value)
+    except TypeError:
+        with pytest.raises(TypeError):
+            helper(value)
+    else:
+        assert helper(value) == expected
+        assert type(helper(value)) is type(expected)
+
+
+def test_yaml_scalar_types_and_results():
+    """Pin the concrete outcomes: true -> 1, false -> 0, a date raises TypeError."""
+    meta = frontmatter.loads("---\nt: true\nf: false\nd: 2026-12-05\n---\n").metadata
+    assert _to_int(meta["t"]) == 1
+    assert _to_int(meta["f"]) == 0
+    with pytest.raises(TypeError):
+        _to_int(meta["d"])
