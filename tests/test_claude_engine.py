@@ -190,6 +190,40 @@ async def test_run_success(mock_task, mock_profile):
 
 
 @pytest.mark.asyncio
+async def test_run_stream_kwargs_match_sdk_signature(mock_task, mock_profile):
+    """The kwargs sent to messages.stream must be accepted by the real SDK method.
+
+    The SDK dropped ``temperature`` from ``messages.stream``; mocks alone hide that.
+    """
+    import inspect
+
+    from anthropic import Anthropic
+
+    real_stream = Anthropic(api_key="test-key").messages.stream
+
+    with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "test-key"}, clear=True):
+        engine = ClaudeEngine()
+        mock_message = Mock()
+        mock_message.usage = Mock(input_tokens=1, output_tokens=1)
+        mock_stream = MagicMock()
+        mock_stream.__enter__ = Mock(return_value=mock_stream)
+        mock_stream.__exit__ = Mock(return_value=None)
+        mock_stream.text_stream = ["ok"]
+        mock_stream.get_final_message = Mock(return_value=mock_message)
+
+        with patch("delegata.engines.claude.Anthropic") as mock_anthropic:
+            mock_client = Mock()
+            mock_client.messages.stream = Mock(return_value=mock_stream)
+            mock_anthropic.return_value = mock_client
+
+            result = await engine.run(mock_task, mock_profile, "Test prompt")
+
+            assert result["status"] == "completed"
+            kwargs = mock_client.messages.stream.call_args.kwargs
+            inspect.signature(real_stream).bind(**kwargs)
+
+
+@pytest.mark.asyncio
 async def test_run_api_error(mock_task, mock_profile):
     """Test that API errors are handled gracefully."""
     from anthropic import APIError

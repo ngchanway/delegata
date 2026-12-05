@@ -15,10 +15,15 @@ for the 0.x line. The version is the `version` field in `pyproject.toml`.
 - CI runs the test gate on Python 3.12, 3.13, 3.14 and 3.15. 3.15 is non-blocking until `cffi` and `pydantic-core` publish cp315 wheels. A final `test` job reports success when the required matrix legs and the secret scan have passed.
 - Ruff `target-version` is now `py312`, matching the new Python floor.
 - Upgrade `anthropic` from 2.12.0 to 2.17.0 and `openai` from 3.57.0 to 3.63.0. `httpx` stays at 0.28.1, the newest release that satisfies `python-telegram-bot` 22.8 (`httpx>=0.27,<0.29`). Dependabot is set to ignore `httpx` 0.29 and above until `python-telegram-bot` allows it, so a grouped upgrade cannot downgrade telegram the way #1 did.
+- Type fixes in production code, shrinking the basedpyright baseline from 78 to 55 errors (the rest are in `tests/`): typed frontmatter coercion in `runlogs.py` (malformed numeric values still raise, and `runtime` is now stored as a string), keyring availability narrowing and `validate_key_format` returning `bool | None` in `config.py`, a typed `ENGINE_INFO` in the engines CLI, `inspect.isawaitable` in the clone tool dispatcher, `BaseRetryEngine` declared abstract, and `CodexEngine._get_api_key` annotated `str | None` like its base class.
 
 ### Removed
 
 - Support for Python 3.10 and 3.11. The project now requires Python 3.12 or newer (`requires-python` in `pyproject.toml`).
+
+### Fixed
+
+- `ClaudeEngine` no longer passes `temperature` to `client.messages.stream()`. The `anthropic` SDK no longer accepts that argument, so every Claude run through the engine failed with a `TypeError`; the mocked tests did not catch it, and a new test now checks the call against the real SDK signature.
 
 ## [0.1.0] - 2026-12-04
 

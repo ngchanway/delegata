@@ -13,7 +13,7 @@ class CodexEngine(BaseRetryEngine):
     engine_name = "codex"
     display_name = "Codex"
 
-    def _get_api_key(self) -> str:
+    def _get_api_key(self) -> str | None:
         return get_credential("OPENAI_API_KEY", required=True, engine_name="OpenAI")
 
     def _is_retryable_error(self, error: Exception) -> bool:

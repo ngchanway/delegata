@@ -10,6 +10,7 @@ Provides a hybrid approach to API key storage:
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from types import ModuleType
 from typing import Literal
 
 from dotenv import load_dotenv
@@ -17,11 +18,11 @@ from dotenv import load_dotenv
 from .paths import PATHS
 
 # Lazy import keyring to handle cases where it's unavailable
-_keyring_available = None
-_keyring = None
+_keyring_available: bool | None = None
+_keyring: ModuleType | None = None
 
 
-def _get_keyring():
+def _get_keyring() -> tuple[ModuleType | None, bool]:
     """Lazy-load keyring module and check availability."""
     global _keyring_available, _keyring
     if _keyring_available is None:
@@ -110,7 +111,7 @@ class CredentialInfo:
     partial_value: str | None = None
 
 
-def validate_key_format(key: str, value: str) -> bool:
+def validate_key_format(key: str, value: str) -> bool | None:
     """
     Validate API key format.
 
@@ -119,11 +120,10 @@ def validate_key_format(key: str, value: str) -> bool:
     if key not in KNOWN_KEYS:
         return None
 
-    metadata = KNOWN_KEYS[key]
-    if "prefix" not in metadata:
+    expected_prefix = KNOWN_KEYS[key].get("prefix")
+    if not isinstance(expected_prefix, str):
         return None
 
-    expected_prefix = metadata["prefix"]
     return value.startswith(expected_prefix)
 
 
@@ -160,7 +160,7 @@ def get_credential(
     keyring_mod, keyring_available = _get_keyring()
 
     # Try keyring first
-    if keyring_available:
+    if keyring_mod is not None and keyring_available:
         try:
             value = keyring_mod.get_password(SERVICE_NAME, f"api.{key}")
             if value:
@@ -213,7 +213,7 @@ def set_credential(
 
     if use_keyring:
         keyring_mod, keyring_available = _get_keyring()
-        if not keyring_available:
+        if keyring_mod is None or not keyring_available:
             return (
                 False,
                 "Keyring is not available on this system. Use .env file instead.",
@@ -269,7 +269,7 @@ def delete_credential(key: str) -> dict[str, bool]:
 
     # Remove from keyring
     keyring_mod, keyring_available = _get_keyring()
-    if keyring_available:
+    if keyring_mod is not None and keyring_available:
         try:
             keyring_mod.delete_password(SERVICE_NAME, f"api.{key}")
             result["keyring"] = True
@@ -306,7 +306,7 @@ def get_credential_info(key: str) -> CredentialInfo:
     keyring_mod, keyring_available = _get_keyring()
 
     # Check keyring
-    if keyring_available:
+    if keyring_mod is not None and keyring_available:
         try:
             value = keyring_mod.get_password(SERVICE_NAME, f"api.{key}")
             if value:

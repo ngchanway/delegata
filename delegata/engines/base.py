@@ -86,7 +86,7 @@ class BaseEngine(ABC):
         pass
 
 
-class BaseRetryEngine(BaseEngine):
+class BaseRetryEngine(BaseEngine, ABC):
     """Template-method base for LLM engines: retry loop, backoff, result shaping.
 
     Subclasses set the class attributes and implement `_execute` (and usually

@@ -1,3 +1,6 @@
+from collections.abc import Callable
+from typing import TypedDict
+
 import click
 
 from delegata.engine_config import (
@@ -43,7 +46,13 @@ def _engine_cost_summary(engine: str) -> str:
     return label
 
 
-ENGINE_INFO = {
+class EngineInfo(TypedDict):
+    label: str
+    setup_key: str
+    available: Callable[[], bool]
+
+
+ENGINE_INFO: dict[str, EngineInfo] = {
     "gemini": {
         "label": "gemini (Google Gemini API)",
         "setup_key": "GEMINI_API_KEY",
