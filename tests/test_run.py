@@ -92,7 +92,7 @@ async def test_run_failure_blocks_task_and_dependents(tmp_paths, sample_agent, c
 
     dependent = read_task_file(dependent_path)
     assert dependent.frontmatter.status == "blocked"
-    assert "task-fail" in dependent.frontmatter.last_error
+    assert "task-fail" in (dependent.frontmatter.last_error or "")
 
     captured = capsys.readouterr()
     assert "Run failed: API key not valid." in captured.out

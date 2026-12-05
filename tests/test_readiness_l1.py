@@ -27,7 +27,7 @@ from delegata.tasks import (
     reopen_task,
     triage_inbox,
 )
-from tests.conftest import make_task
+from tests.conftest import make_task, require
 
 FIXTURES = Path(__file__).parent / "fixtures" / "policy"
 
@@ -114,7 +114,7 @@ def test_complete_task_with_note(tmp_paths):
         encoding="utf-8",
     )
 
-    task = complete_task("task-r", note="Looks good, shipped.")
+    task = require(complete_task("task-r", note="Looks good, shipped."))
     assert task.frontmatter.status == "done"
 
     updated = read_task_file(task_path)
@@ -130,8 +130,9 @@ def test_reject_task_records_reason_and_run_ref(tmp_paths):
         encoding="utf-8",
     )
 
-    task = reject_task("task-j", reason="Output missed the requirements")
+    task = require(reject_task("task-j", reason="Output missed the requirements"))
     assert task.frontmatter.status == "blocked"
+    assert task.frontmatter.last_error is not None
     assert "Output missed the requirements" in task.frontmatter.last_error
 
     updated = read_task_file(task_path)
@@ -143,6 +144,7 @@ def test_reopen_task(tmp_paths):
     write_work_task(make_task(task_id="task-o", status="blocked"))
     task, error = reopen_task("task-o")
     assert error is None
+    assert task is not None
     assert task.frontmatter.status == "queued"
 
 

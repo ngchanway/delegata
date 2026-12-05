@@ -12,7 +12,7 @@ from delegata.tasks import (
     list_work_tasks,
     triage_inbox,
 )
-from tests.conftest import make_task
+from tests.conftest import make_task, require
 
 
 def write_work_task(task):
@@ -27,7 +27,7 @@ def test_list_and_find(tmp_paths):
 
     tasks = list_work_tasks()
     assert {t.frontmatter.id for t in tasks} == {"task-a", "task-b"}
-    assert find_task_by_id("task-a").frontmatter.id == "task-a"
+    assert require(find_task_by_id("task-a")).frontmatter.id == "task-a"
     assert find_task_by_id("missing") is None
 
 
@@ -36,7 +36,7 @@ def test_queue_priority_ordering(tmp_paths):
     write_work_task(make_task(task_id="task-high", priority="high"))
     write_work_task(make_task(task_id="task-normal", priority="normal"))
 
-    next_task = find_next_queued_task()
+    next_task = require(find_next_queued_task())
     assert next_task.frontmatter.id == "task-high"
 
 
@@ -47,7 +47,7 @@ def test_queue_skips_non_queued_statuses(tmp_paths):
     assert find_next_queued_task() is None
 
     write_work_task(make_task(task_id="task-queued", status="queued"))
-    assert find_next_queued_task().frontmatter.id == "task-queued"
+    assert require(find_next_queued_task()).frontmatter.id == "task-queued"
 
 
 def test_queue_respects_dependencies(tmp_paths):
@@ -57,14 +57,14 @@ def test_queue_respects_dependencies(tmp_paths):
     )
 
     # High-priority task is not runnable until its dependency is done
-    assert find_next_queued_task().frontmatter.id == "task-dep"
+    assert require(find_next_queued_task()).frontmatter.id == "task-dep"
 
     dep_path = PATHS.work / "task-dep.md"
     dep = read_task_file(dep_path)
     dep.frontmatter.status = "done"
     write_task_file(dep_path, dep.frontmatter, dep.body)
 
-    assert find_next_queued_task().frontmatter.id == "task-main"
+    assert require(find_next_queued_task()).frontmatter.id == "task-main"
 
 
 def test_capture_to_inbox(tmp_paths):
@@ -151,12 +151,12 @@ def test_triage_empty_inbox(tmp_paths):
 def test_approve_task(tmp_paths):
     write_work_task(make_task(task_id="task-x", approval="required", status="review"))
 
-    task = approve_task("task-x")
+    task = require(approve_task("task-x"))
     assert task.frontmatter.approval == "auto"
     assert task.frontmatter.status == "queued"
 
     # Persisted to disk
-    reloaded = find_task_by_id("task-x")
+    reloaded = require(find_task_by_id("task-x"))
     assert reloaded.frontmatter.approval == "auto"
     assert reloaded.frontmatter.status == "queued"
 

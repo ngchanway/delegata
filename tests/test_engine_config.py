@@ -78,6 +78,7 @@ def test_validate_engine_list():
     # Invalid engine
     valid, error = validate_engine_list(["claude", "invalid"])
     assert valid is False
+    assert error is not None
     assert "invalid" in error.lower()
 
     # Multiple invalid
@@ -178,7 +179,7 @@ def test_engine_exclusion_with_selector():
         engine_exclude=["claude"],
         ordering_strategy="explicit",
         cost_optimization={},
-        source="test",
+        source="default",
     )
 
     # Mock all engines available
@@ -202,7 +203,7 @@ def test_preference_order_respected():
         engine_exclude=[],
         ordering_strategy="explicit",
         cost_optimization={},
-        source="test",
+        source="default",
     )
 
     with patch(
@@ -222,7 +223,7 @@ def test_agent_profile_overrides_config():
         engine_exclude=[],
         ordering_strategy="explicit",
         cost_optimization={},
-        source="test",
+        source="default",
     )
 
     with patch(
@@ -243,7 +244,7 @@ def test_fallback_when_preferences_unavailable():
         engine_exclude=[],
         ordering_strategy="explicit",
         cost_optimization={},
-        source="test",
+        source="default",
     )
 
     # Only gemini available

@@ -3,9 +3,21 @@
 import os
 from unittest.mock import MagicMock, patch
 
+import httpx2
 import pytest
 from delegata.engines.codex import CodexEngine
 from delegata.types import AgentProfile, TaskFile, TaskFrontmatter
+from openai import APIStatusError
+
+
+def _status_error(message: str, status: int) -> APIStatusError:
+    """An OpenAI HTTP error carrying ``status_code``, as the SDK raises it.
+
+    openai 3.x is built on ``httpx2``, so the response must be an ``httpx2`` one.
+    """
+    request = httpx2.Request("POST", "https://api.openai.com/v1/chat/completions")
+    response = httpx2.Response(status, request=request)
+    return APIStatusError(message, response=response, body=None)
 
 
 @pytest.fixture
@@ -95,7 +107,7 @@ def test_resolve_model_aliases():
 
 def test_is_retryable_error():
     """Test error classification for retry logic."""
-    from openai import APIError, APITimeoutError, RateLimitError
+    from openai import APITimeoutError, RateLimitError
 
     engine = CodexEngine()
 
@@ -110,13 +122,11 @@ def test_is_retryable_error():
     assert engine._is_retryable_error(timeout_error)
 
     # 5xx server errors should be retryable
-    server_error = APIError("Server error", request=MagicMock(), body=None)
-    server_error.status_code = 500
+    server_error = _status_error("Server error", 500)
     assert engine._is_retryable_error(server_error)
 
     # 4xx client errors should not be retryable
-    client_error = APIError("Bad request", request=MagicMock(), body=None)
-    client_error.status_code = 400
+    client_error = _status_error("Bad request", 400)
     assert not engine._is_retryable_error(client_error)
 
     # Generic exceptions should not be retryable
@@ -169,15 +179,13 @@ async def test_run_success(mock_task, mock_profile):
 @pytest.mark.asyncio
 async def test_run_api_error(mock_task, mock_profile):
     """Test handling of API errors."""
-    from openai import APIError
 
     with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}):
         engine = CodexEngine()
 
         # Mock OpenAI client to raise an error
         mock_client = MagicMock()
-        error = APIError("API Error", request=MagicMock(), body=None)
-        error.status_code = 400
+        error = _status_error("API Error", 400)
         mock_client.chat.completions.create.side_effect = error
 
         with patch("delegata.engines.codex.OpenAI", return_value=mock_client):
@@ -186,6 +194,7 @@ async def test_run_api_error(mock_task, mock_profile):
             # Verify error handling
             assert result["status"] == "error"
             assert result["summary"] == ""
+            assert result["error"] is not None
             assert "API Error" in result["error"]
             assert result["tokens_input"] == 0
             assert result["tokens_output"] == 0

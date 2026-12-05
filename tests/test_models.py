@@ -3,6 +3,7 @@
 import pytest
 from delegata.engines.models import (
     MODEL_REGISTRY,
+    ModelTier,
     calculate_cost,
     get_all_engines,
     get_cheapest_model,
@@ -15,7 +16,7 @@ from delegata.engines.models import (
 def test_registry_completeness():
     """Ensure all engines and tiers are covered."""
     engines = {"claude", "gemini", "codex"}
-    tiers = {"flagship", "balanced", "fast"}
+    tiers: set[ModelTier] = {"flagship", "balanced", "fast"}
 
     for engine in engines:
         for tier in tiers:
@@ -266,7 +267,7 @@ def test_model_spec_immutable():
 
     # Should raise an error when trying to modify
     with pytest.raises(Exception):  # FrozenInstanceError in dataclasses
-        opus.pricing_input = 999.0
+        opus.pricing_input = 999.0  # pyright: ignore[reportAttributeAccessIssue]  # deliberate write to a frozen dataclass
 
 
 def test_pricing_positive():
