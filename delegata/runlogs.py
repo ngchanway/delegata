@@ -25,11 +25,31 @@ class RunLog:
     cost_usd: float
 
 
+def _to_int(value: object) -> int:
+    """``int(value or 0)`` for frontmatter values; raises like ``int()`` on bad types."""
+    if not value:
+        return 0
+    if isinstance(value, (int, float, str, bytes)):
+        return int(value)
+    raise TypeError(f"expected a number, got {type(value).__name__}")
+
+
+def _to_float(value: object) -> float:
+    """``float(value or 0.0)`` for frontmatter values; raises like ``float()``."""
+    if not value:
+        return 0.0
+    if isinstance(value, (int, float, str, bytes)):
+        return float(value)
+    raise TypeError(f"expected a number, got {type(value).__name__}")
+
+
 def _parse_run_log(path: Path) -> RunLog | None:
     try:
         meta = frontmatter.load(path).metadata
     except Exception:
         return None
+    runtime = meta.get("runtime")
+    duration_ms = meta.get("duration_ms")
     return RunLog(
         path=path,
         task_id=str(meta.get("task_id", "")),
@@ -38,12 +58,12 @@ def _parse_run_log(path: Path) -> RunLog | None:
         created=str(meta.get("created", "")),
         engine=str(meta.get("engine", "n/a")),
         model=str(meta.get("model", "n/a")),
-        runtime=meta.get("runtime"),
-        duration_ms=meta.get("duration_ms"),
-        tokens_input=int(meta.get("tokens_input", 0) or 0),
-        tokens_output=int(meta.get("tokens_output", 0) or 0),
-        tokens_total=int(meta.get("tokens_total", 0) or 0),
-        cost_usd=float(meta.get("cost_usd", 0.0) or 0.0),
+        runtime=None if runtime is None else str(runtime),
+        duration_ms=None if duration_ms is None else _to_int(duration_ms),
+        tokens_input=_to_int(meta.get("tokens_input")),
+        tokens_output=_to_int(meta.get("tokens_output")),
+        tokens_total=_to_int(meta.get("tokens_total")),
+        cost_usd=_to_float(meta.get("cost_usd")),
     )
 
 

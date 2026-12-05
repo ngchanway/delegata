@@ -1,7 +1,8 @@
 """Clone tool schemas and handlers. Policy is enforced here, not in the prompt."""
 
+import inspect
 import json
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -230,7 +231,7 @@ async def execute_tool(name: str, arguments: dict[str, Any], ctx: ToolContext) -
         return _json({"error": f"Unknown tool: {name}"})
     try:
         result = handler(arguments or {}, ctx)
-        if hasattr(result, "__await__"):
+        if inspect.isawaitable(result):
             result = await result
         return result if isinstance(result, str) else _json(result)
     except (
@@ -477,7 +478,7 @@ def _label_turn(args: dict[str, Any], ctx: ToolContext) -> str:
     return _json({"ok": True, "verdict": verdict})
 
 
-_HANDLERS = {
+_HANDLERS: dict[str, Callable[[dict[str, Any], ToolContext], str | Awaitable[str]]] = {
     "list_tasks": _list_tasks,
     "get_task": _get_task,
     "briefing": _briefing,

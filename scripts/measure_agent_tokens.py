@@ -4,7 +4,9 @@
 from pathlib import Path
 from typing import Any
 
-import tiktoken
+# tiktoken is an optional, script-only dependency (not in pyproject), e.g. run with
+# `uv run --with tiktoken python scripts/measure_agent_tokens.py`.
+import tiktoken  # pyright: ignore[reportMissingImports]
 
 
 def measure_agent(agent_path: Path) -> dict[str, Any]:

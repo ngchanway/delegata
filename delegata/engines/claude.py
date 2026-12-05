@@ -76,7 +76,6 @@ class ClaudeEngine(BaseRetryEngine):
             model=model,
             max_tokens=8192,
             messages=[{"role": "user", "content": prompt}],
-            temperature=0.7,
         ) as stream:
             for text in stream.text_stream:
                 print(text, end="", flush=True)
