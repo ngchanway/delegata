@@ -102,9 +102,8 @@ jobs:
       - name: Install dependencies
         run: uv sync --group dev
 
-      # Fails on any error not in .basedpyright/baseline.json. In CI the
-      # baseline is locked, so it also fails if the baseline is out of date.
-      - name: Type check (basedpyright, with baseline)
+      # No baseline: any basedpyright error fails the job.
+      - name: Type check (basedpyright)
         run: uv run basedpyright
 
   test:
