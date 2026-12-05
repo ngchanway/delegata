@@ -136,7 +136,9 @@ async def test_local_runtime_modifies_repo(
     log = list(PATHS.runs.glob("task-local-*.md"))[0]
     meta = frontmatter.load(log).metadata
     assert meta["runtime"] == "local"
-    assert "README.md" in meta.get("files_changed", [])
+    files_changed = meta.get("files_changed", [])
+    assert isinstance(files_changed, list)
+    assert "README.md" in files_changed
 
 
 @pytest.mark.asyncio
@@ -145,6 +147,7 @@ async def test_advisory_runtime_uses_llm_engine(tmp_paths, sample_agent):
     write_work_task(make_task(task_id="task-adv"))
 
     ctx = run_mod.prepare_run("task-adv")
+    assert isinstance(ctx, run_mod.RunContext)
     assert ctx.backend_name != "LocalAgentEngine"
 
 
@@ -233,6 +236,7 @@ async def test_local_engine_refuses_disallowed_runner(
 
     result = await engine.run(task, profile, "prompt")
     assert result["status"] == "error"
+    assert result["error"] is not None
     assert "Sandbox violation" in result["error"]
 
 

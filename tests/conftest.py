@@ -100,6 +100,16 @@ def tmp_work_dir(tmp_paths):
     return tmp_paths / "work"
 
 
+def require[T](value: T | None) -> T:
+    """Assert a lookup returned something and narrow ``T | None`` to ``T``.
+
+    A ``None`` here fails the test with a clear message instead of an
+    ``AttributeError`` on the next attribute access.
+    """
+    assert value is not None, "expected a value, got None"
+    return value
+
+
 def make_task(
     task_id: str = "2026-01-01-test-task",
     title: str = "Test Task",

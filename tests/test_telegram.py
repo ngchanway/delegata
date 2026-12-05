@@ -39,6 +39,7 @@ from delegata.telegram.service import (
     hold_outgoing,
     scheduled_messages,
 )
+from tests.conftest import require
 
 
 def _write_registry(tmp_path: Path, projects: dict[str, Any]) -> None:
@@ -155,7 +156,9 @@ def test_callback_confirm_double_tap(tmp_paths):
         now=datetime(2026, 6, 1, 12, 0, tzinfo=UTC),
     )
     assert any("Confirm" in reply.text or "High-risk" in reply.text for reply in first)
-    assert find_task_by_id(task.frontmatter.id).frontmatter.approval == "required"
+    assert (
+        require(find_task_by_id(task.frontmatter.id)).frontmatter.approval == "required"
+    )
 
     confirm = handle_callback(
         user_id=3,
@@ -164,7 +167,7 @@ def test_callback_confirm_double_tap(tmp_paths):
         now=datetime(2026, 6, 1, 12, 0, 30, tzinfo=UTC),
     )
     assert confirm
-    assert find_task_by_id(task.frontmatter.id).frontmatter.approval == "auto"
+    assert require(find_task_by_id(task.frontmatter.id)).frontmatter.approval == "auto"
 
 
 def test_quiet_hours_hold_and_briefing(tmp_paths):
@@ -262,7 +265,9 @@ def test_cross_path_text_then_button_confirm(tmp_paths):
                 if button.text == "Confirm":
                     token = button.callback_data.split(":", 1)[1]
     assert token
-    assert find_task_by_id(task.frontmatter.id).frontmatter.approval == "required"
+    assert (
+        require(find_task_by_id(task.frontmatter.id)).frontmatter.approval == "required"
+    )
 
     confirm = handle_callback(
         user_id=11,
@@ -271,7 +276,7 @@ def test_cross_path_text_then_button_confirm(tmp_paths):
         now=datetime(2026, 6, 1, 12, 1, tzinfo=UTC),
     )
     assert any("Approved" in reply.text for reply in confirm)
-    assert find_task_by_id(task.frontmatter.id).frontmatter.approval == "auto"
+    assert require(find_task_by_id(task.frontmatter.id)).frontmatter.approval == "auto"
 
 
 def test_cross_path_button_then_text_confirm(tmp_paths):
@@ -286,7 +291,9 @@ def test_cross_path_button_then_text_confirm(tmp_paths):
         now=datetime(2026, 6, 1, 12, 0, tzinfo=UTC),
     )
     assert any("High-risk" in reply.text for reply in first)
-    assert find_task_by_id(task.frontmatter.id).frontmatter.approval == "required"
+    assert (
+        require(find_task_by_id(task.frontmatter.id)).frontmatter.approval == "required"
+    )
 
     second = handle_text(
         user_id=12,
@@ -295,7 +302,7 @@ def test_cross_path_button_then_text_confirm(tmp_paths):
         now=datetime(2026, 6, 1, 12, 1, tzinfo=UTC),
     )
     assert any("Approved" in reply.text for reply in second)
-    assert find_task_by_id(task.frontmatter.id).frontmatter.approval == "auto"
+    assert require(find_task_by_id(task.frontmatter.id)).frontmatter.approval == "auto"
 
 
 def test_cancel_clears_pending_approval(tmp_paths):
@@ -319,7 +326,9 @@ def test_cancel_clears_pending_approval(tmp_paths):
     )
     assert any("cancelled" in reply.text.lower() for reply in cancelled)
     assert task.frontmatter.id not in load_state().pending
-    assert find_task_by_id(task.frontmatter.id).frontmatter.approval == "required"
+    assert (
+        require(find_task_by_id(task.frontmatter.id)).frontmatter.approval == "required"
+    )
 
     orphan = handle_callback(
         user_id=13,
@@ -328,7 +337,9 @@ def test_cancel_clears_pending_approval(tmp_paths):
         now=datetime(2026, 6, 1, 12, 2, tzinfo=UTC),
     )
     assert any("Nothing to confirm" in reply.text for reply in orphan)
-    assert find_task_by_id(task.frontmatter.id).frontmatter.approval == "required"
+    assert (
+        require(find_task_by_id(task.frontmatter.id)).frontmatter.approval == "required"
+    )
 
 
 def test_high_risk_confirm_expires(tmp_paths):
@@ -355,7 +366,9 @@ def test_high_risk_confirm_expires(tmp_paths):
         now=late,
     )
     assert any("Nothing to confirm" in reply.text for reply in expired)
-    assert find_task_by_id(task.frontmatter.id).frontmatter.approval == "required"
+    assert (
+        require(find_task_by_id(task.frontmatter.id)).frontmatter.approval == "required"
+    )
 
 
 def test_held_message_keeps_buttons_after_quiet_hours(tmp_paths):
@@ -621,14 +634,19 @@ def test_reject_and_retry_clear_pending_before_confirm(tmp_paths):
         text=f"/retry {rejected.frontmatter.id}",
         now=later,
     )
-    assert find_task_by_id(rejected.frontmatter.id).frontmatter.status == "queued"
+    assert (
+        require(find_task_by_id(rejected.frontmatter.id)).frontmatter.status == "queued"
+    )
     confirm = handle_text(
         user_id=31,
         chat_id=31,
         text=f"/approve {rejected.frontmatter.id} confirm",
         now=later,
     )
-    assert find_task_by_id(rejected.frontmatter.id).frontmatter.approval == "required"
+    assert (
+        require(find_task_by_id(rejected.frontmatter.id)).frontmatter.approval
+        == "required"
+    )
     assert any("Nothing to confirm" in reply.text for reply in confirm)
 
     # CLI reject leaves telegram pending; Retry must clear it.
@@ -654,7 +672,10 @@ def test_reject_and_retry_clear_pending_before_confirm(tmp_paths):
         text=f"/approve {leftover.frontmatter.id} confirm",
         now=later,
     )
-    assert find_task_by_id(leftover.frontmatter.id).frontmatter.approval == "required"
+    assert (
+        require(find_task_by_id(leftover.frontmatter.id)).frontmatter.approval
+        == "required"
+    )
     assert any("Nothing to confirm" in reply.text for reply in confirm_retry)
 
 
@@ -732,7 +753,9 @@ def test_cancel_without_pending_is_noop(tmp_paths):
         now=datetime(2026, 6, 1, 12, 0, tzinfo=UTC),
     )
     assert any("Nothing to cancel" in reply.text for reply in replies)
-    assert find_task_by_id(task.frontmatter.id).frontmatter.approval == "required"
+    assert (
+        require(find_task_by_id(task.frontmatter.id)).frontmatter.approval == "required"
+    )
 
 
 def test_expired_pending_pruned_and_confirm_clears(tmp_paths):
@@ -778,7 +801,9 @@ def test_expired_pending_pruned_and_confirm_clears(tmp_paths):
         text=f"/approve {task.frontmatter.id} confirm",
         now=late,
     )
-    assert find_task_by_id(task.frontmatter.id).frontmatter.approval == "required"
+    assert (
+        require(find_task_by_id(task.frontmatter.id)).frontmatter.approval == "required"
+    )
     assert any("Nothing to confirm" in reply.text for reply in confirm)
 
 
@@ -812,7 +837,9 @@ def test_legacy_pending_without_fingerprint_refused(tmp_paths):
         text=f"/approve {task.frontmatter.id} confirm",
         now=datetime(2026, 6, 1, 12, 0, tzinfo=UTC),
     )
-    assert find_task_by_id(task.frontmatter.id).frontmatter.approval == "required"
+    assert (
+        require(find_task_by_id(task.frontmatter.id)).frontmatter.approval == "required"
+    )
     assert any("Nothing to confirm" in reply.text for reply in confirm)
     assert task.frontmatter.id not in load_state().pending
 
@@ -842,7 +869,7 @@ def test_non_high_risk_required_approves_in_one_step(tmp_paths):
         now=now,
     )
     assert any("Approved" in reply.text for reply in replies)
-    assert find_task_by_id(typed.frontmatter.id).frontmatter.approval == "auto"
+    assert require(find_task_by_id(typed.frontmatter.id)).frontmatter.approval == "auto"
 
     tapped = _non_high_risk_required("Compare research notes briefly")
     token = "a1b2c3d4"
@@ -854,7 +881,9 @@ def test_non_high_risk_required_approves_in_one_step(tmp_paths):
         now=now,
     )
     assert any("Approved" in reply.text for reply in button)
-    assert find_task_by_id(tapped.frontmatter.id).frontmatter.approval == "auto"
+    assert (
+        require(find_task_by_id(tapped.frontmatter.id)).frontmatter.approval == "auto"
+    )
 
 
 def test_non_high_risk_auto_approve_is_noop(tmp_paths):
@@ -912,7 +941,7 @@ def test_non_high_risk_typed_confirm_approves_but_confirm_button_needs_pending(
         now=now,
     )
     assert any("Approved" in reply.text for reply in replies)
-    assert find_task_by_id(typed.frontmatter.id).frontmatter.approval == "auto"
+    assert require(find_task_by_id(typed.frontmatter.id)).frontmatter.approval == "auto"
 
     button_task = _non_high_risk_required("Write up the architecture notes")
     token = "c3d4e5f6"
@@ -944,7 +973,9 @@ def test_high_risk_confirm_without_prior_approve_is_noop(tmp_paths):
         now=now,
     )
     assert any("Nothing to confirm" in reply.text for reply in typed)
-    assert find_task_by_id(task.frontmatter.id).frontmatter.approval == "required"
+    assert (
+        require(find_task_by_id(task.frontmatter.id)).frontmatter.approval == "required"
+    )
 
     token = "d4e5f6a7"
     save_state(BotState(tokens={token: task.frontmatter.id}))
@@ -955,8 +986,10 @@ def test_high_risk_confirm_without_prior_approve_is_noop(tmp_paths):
         now=now,
     )
     assert any("Nothing to confirm" in reply.text for reply in button)
-    assert find_task_by_id(task.frontmatter.id).frontmatter.approval == "required"
-    assert find_task_by_id(task.frontmatter.id).frontmatter.status == "queued"
+    assert (
+        require(find_task_by_id(task.frontmatter.id)).frontmatter.approval == "required"
+    )
+    assert require(find_task_by_id(task.frontmatter.id)).frontmatter.status == "queued"
 
 
 def test_confirm_at_until_boundary_succeeds_then_expires(tmp_paths):
@@ -982,7 +1015,10 @@ def test_confirm_at_until_boundary_succeeds_then_expires(tmp_paths):
         now=until,
     )
     assert any("Approved" in reply.text for reply in ok)
-    assert find_task_by_id(at_deadline.frontmatter.id).frontmatter.approval == "auto"
+    assert (
+        require(find_task_by_id(at_deadline.frontmatter.id)).frontmatter.approval
+        == "auto"
+    )
 
     expired = create_task_from_text("force push the hotfix", task_type="ops")
     handle_text(
@@ -1001,5 +1037,8 @@ def test_confirm_at_until_boundary_succeeds_then_expires(tmp_paths):
         now=late,
     )
     assert any("Nothing to confirm" in reply.text for reply in refused)
-    assert find_task_by_id(expired.frontmatter.id).frontmatter.approval == "required"
+    assert (
+        require(find_task_by_id(expired.frontmatter.id)).frontmatter.approval
+        == "required"
+    )
     assert expired.frontmatter.id not in load_state().pending

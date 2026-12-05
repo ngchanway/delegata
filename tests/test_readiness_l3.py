@@ -20,6 +20,7 @@ from delegata.integrations import dispatch_integrations
 from delegata.markdown import read_task_file, write_task_file
 from delegata.paths import PATHS
 from delegata.tasks import capture_to_inbox, list_work_tasks, triage_inbox
+from delegata.types import TaskStatus
 from tests.conftest import make_task
 
 
@@ -267,6 +268,7 @@ async def test_integration_audit_trail_in_run_log(tmp_paths, sample_agent):
         result = await run_mod.run_task("task-int")
 
     assert result.status == "completed"
+    assert result.log_path is not None
     log = result.log_path.read_text()
     assert "## Integrations" in log
     assert "slack-draft: delivered" in log
@@ -292,6 +294,7 @@ async def test_integration_failure_blocks_task(tmp_paths, sample_agent, monkeypa
 
     task = list_work_tasks()[0]
     assert task.frontmatter.status == "blocked"
+    assert task.frontmatter.last_error is not None
     assert "slack-draft" in task.frontmatter.last_error
 
 
@@ -300,7 +303,8 @@ async def test_integration_failure_blocks_task(tmp_paths, sample_agent, monkeypa
 
 def test_briefing_fast_on_100_tasks(tmp_paths):
     for i in range(100):
-        status = ["queued", "review", "blocked", "done"][i % 4]
+        statuses: list[TaskStatus] = ["queued", "review", "blocked", "done"]
+        status = statuses[i % 4]
         write_work_task(make_task(task_id=f"task-{i:03d}", status=status))
 
     runner = CliRunner()

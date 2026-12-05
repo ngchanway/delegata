@@ -34,7 +34,7 @@ uv run basedpyright
 
 - Auto-fix formatting and lint: `uv run ruff format .` then `uv run ruff check --fix .`
 - One test file or test: `uv run python -m pytest tests/test_policy.py -q` or `-k <name>`
-- Types: `uv run basedpyright` runs in the CI `typecheck` job, which feeds the required `test` check. Existing errors are recorded in `.basedpyright/baseline.json`, so CI fails on any new type error. Do not add new type errors. To shrink the baseline, fix baselined errors and run `uv run basedpyright --writebaseline` to rewrite it without them, then commit the updated file. basedpyright's warning-level rules are set to `hint` in `pyrightconfig.json`, so they neither fail CI nor enter the baseline.
+- Types: `uv run basedpyright` runs in the CI `typecheck` job, which feeds the required `test` check. There is no baseline: the codebase has 0 errors, and CI fails on any type error. Fix errors rather than suppressing them; do not create a baseline (`--writebaseline`). If a suppression is truly needed, use a rule-scoped `# pyright: ignore[rule]` with an inline reason. basedpyright's warning-level rules are set to `hint` in `pyrightconfig.json`, so they do not fail CI.
 
 ## Architecture map
 
