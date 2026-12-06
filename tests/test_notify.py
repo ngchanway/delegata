@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -629,3 +630,120 @@ def test_briefing_shows_alert_failures_only_when_there_are_any(tmp_paths):
         )
     out = CliRunner().invoke(cli_main, ["briefing"]).output
     assert "Alerts failing: 1 undelivered" in out
+
+
+# --- corrupt outbox recovery ---------------------------------------------------------
+
+
+def _corrupt_outbox() -> None:
+    notify.outbox_dir().mkdir(parents=True, exist_ok=True)
+    notify.outbox_path().write_text("{not json", encoding="utf-8")
+
+
+def _backups() -> list[Path]:
+    return sorted(notify.outbox_dir().glob("outbox.corrupt-*"))
+
+
+def test_failed_write_on_a_corrupt_outbox_stays_visible(tmp_paths, capsys):
+    _corrupt_outbox()
+    with patch("delegata.notify._write", side_effect=OSError("disk full")):
+        assert (
+            notify.record_event(kind="run_failed", detail="d", dedup_key="k", now=at())
+            is None
+        )
+    assert "could not record a run_failed alert: OSError" in capsys.readouterr().err
+    # The unreadable original is still in place (copied, not moved) ...
+    assert notify.outbox_path().read_text(encoding="utf-8") == "{not json"
+    assert len(_backups()) == 1
+    # ... so the trouble is still reported.
+    summary = notify.summarize(at())
+    assert summary.outbox_corrupt and summary.last_error_type == "OutboxCorrupt"
+    assert notify.has_trouble(summary)
+    line = notify.failure_line(at())
+    assert line is not None and "outbox unreadable" in line
+    assert "not json" not in line
+
+
+def test_retried_transactions_reuse_one_backup_then_recover(tmp_paths):
+    _corrupt_outbox()
+    with patch("delegata.notify._write", side_effect=OSError("disk full")):
+        for minute in range(3):
+            notify.record_event(
+                kind="run_failed", detail="d", dedup_key=f"k{minute}", now=at(minute)
+            )
+    assert len(_backups()) == 1  # identical content is not backed up again
+
+    event = notify.record_event(
+        kind="run_failed", detail="d", dedup_key="ok", now=at(5)
+    )
+    assert event is not None
+    box = read_box()
+    assert [e["id"] for e in box["events"]] == [event.id]
+    assert box["last_failure"]["error_type"] == "OutboxCorrupt"
+    assert len(_backups()) == 1
+    assert _backups()[0].read_text(encoding="utf-8") == "{not json"
+    summary = notify.summarize(at(5))
+    assert not summary.outbox_corrupt
+    assert summary.corrupt_backup == _backups()[0].name
+    line = notify.failure_line(at(5))
+    assert line is not None
+    assert f"a corrupt outbox was backed up as {_backups()[0].name}" in line
+
+
+def test_only_recent_corrupt_backups_flag_trouble(tmp_paths):
+    notify.record_event(kind="run_failed", detail="d", dedup_key="k", now=at())
+    old = (
+        notify.outbox_dir()
+        / f"outbox.corrupt-{int((at() - timedelta(days=8)).timestamp())}"
+    )
+    old.write_text("old", encoding="utf-8")
+    summary = notify.summarize(at())
+    assert summary.corrupt_backup == "" and not notify.has_trouble(summary)
+    assert notify.failure_line(at()) is None
+
+    recent = (
+        notify.outbox_dir()
+        / f"outbox.corrupt-{int((at() - timedelta(days=2)).timestamp())}"
+    )
+    recent.write_text("recent", encoding="utf-8")
+    summary = notify.summarize(at())
+    assert summary.corrupt_backup == recent.name and notify.has_trouble(summary)
+
+
+def test_backup_age_falls_back_to_mtime(tmp_paths):
+    import os
+
+    notify.outbox_dir().mkdir(parents=True)
+    odd = notify.outbox_dir() / "outbox.corrupt-manual"
+    odd.write_text("x", encoding="utf-8")
+    ten_days_ago = (at() - timedelta(days=10)).timestamp()
+    os.utime(odd, (ten_days_ago, ten_days_ago))
+    assert notify.recent_corrupt_backup(at()) is None
+    os.utime(odd, (at().timestamp(), at().timestamp()))
+    assert notify.recent_corrupt_backup(at()) == odd
+
+
+def test_an_old_outbox_corrupt_last_failure_alone_does_not_nag(tmp_paths):
+    _corrupt_outbox()
+    notify.record_event(kind="run_failed", detail="d", dedup_key="k", now=at())
+    for backup in _backups():
+        backup.unlink()
+    summary = notify.summarize(at())
+    assert summary.last_error_type == "OutboxCorrupt"  # still shown as context
+    assert not notify.has_trouble(summary)
+
+
+def test_doctor_reports_unreadable_and_backed_up_outbox(tmp_paths):
+    _corrupt_outbox()
+    with patch("delegata.notify._write", side_effect=OSError("disk full")):
+        notify.record_event(kind="run_failed", detail="d", dedup_key="k")
+    result = CliRunner().invoke(cli_main, ["doctor"])
+    assert "✗ Alert outbox readable" in result.output
+    assert f"notifications/{_backups()[0].name}" in result.output
+    assert "not json" not in result.output
+    assert result.exit_code == 1
+
+    notify.record_event(kind="run_failed", detail="d", dedup_key="k2")
+    out = _doctor()
+    assert "A corrupt alert outbox was found and backed up as" in out
+    assert "✗ Alert outbox readable" not in out

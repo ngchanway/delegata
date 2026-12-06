@@ -56,6 +56,8 @@ KEEP_FINISHED_FOR = datetime.timedelta(days=14)
 KEEP_DEAD_FOR = datetime.timedelta(days=30)
 # Dead alerts older than this stop counting in doctor and the briefing.
 DEAD_VISIBLE_FOR = datetime.timedelta(days=7)
+# A corrupt-outbox backup this recent is still reported by doctor and briefings.
+CORRUPT_VISIBLE_FOR = DEAD_VISIBLE_FOR
 # Pending longer than this means the bot is not draining the outbox.
 STALE_PENDING_AFTER = datetime.timedelta(minutes=15)
 MAX_DEAD = 200
@@ -98,6 +100,10 @@ class Summary:
     oldest_pending: str = ""
     last_error_type: str = ""
     last_failure_at: str = ""
+    # outbox.json exists but cannot be read right now.
+    outbox_corrupt: bool = False
+    # Name of a corrupt-outbox backup from the last CORRUPT_VISIBLE_FOR, if any.
+    corrupt_backup: str = ""
 
 
 # --- time helpers ---------------------------------------------------------
@@ -289,9 +295,9 @@ def _transaction(now: datetime.datetime) -> Iterator[Outbox]:
     with _locked(path.parent):
         box, corrupt = _read(path)
         if corrupt:
-            # Keep the unreadable file for inspection and make the loss visible.
-            with contextlib.suppress(OSError):
-                path.replace(path.with_name(f"outbox.corrupt-{int(now.timestamp())}"))
+            # Copy, don't move: if the write below fails, the unreadable file is
+            # still in place and summarize() keeps reporting it.
+            _back_up_corrupt(path, now)
             box.last_failure = {
                 "at": _stamp(now),
                 "error_type": "OutboxCorrupt",
@@ -301,6 +307,62 @@ def _transaction(now: datetime.datetime) -> Iterator[Outbox]:
         yield box
         _prune(box, now)
         _write(path, box)
+
+
+CORRUPT_PREFIX = "outbox.corrupt-"
+
+
+def _back_up_corrupt(path: Path, now: datetime.datetime) -> Path | None:
+    """Copy an unreadable outbox aside for inspection. Never raises.
+
+    A retried transaction on the same corrupt file reuses an identical backup
+    instead of writing another one.
+    """
+    try:
+        data = path.read_bytes()
+        for existing in path.parent.glob(f"{CORRUPT_PREFIX}*"):
+            with contextlib.suppress(OSError):
+                if existing.read_bytes() == data:
+                    return existing
+        backup = path.with_name(f"{CORRUPT_PREFIX}{int(now.timestamp())}")
+        suffix = 0
+        while backup.exists():
+            suffix += 1
+            backup = path.with_name(f"{CORRUPT_PREFIX}{int(now.timestamp())}-{suffix}")
+        backup.write_bytes(data)
+        return backup
+    except OSError:
+        return None
+
+
+def _backup_time(backup: Path) -> datetime.datetime | None:
+    """When a backup was made: the timestamp in its name, else its mtime."""
+    stamp = backup.name.removeprefix(CORRUPT_PREFIX).split("-", 1)[0]
+    try:
+        return datetime.datetime.fromtimestamp(int(stamp), tz=datetime.UTC)
+    except (ValueError, OverflowError, OSError):
+        pass
+    try:
+        return datetime.datetime.fromtimestamp(backup.stat().st_mtime, tz=datetime.UTC)
+    except OSError:
+        return None
+
+
+def recent_corrupt_backup(now: datetime.datetime | None = None) -> Path | None:
+    """Newest outbox.corrupt-* backup made within CORRUPT_VISIBLE_FOR, if any."""
+    moment = _now(now)
+    newest: tuple[datetime.datetime, Path] | None = None
+    try:
+        backups = list(outbox_dir().glob(f"{CORRUPT_PREFIX}*"))
+    except OSError:
+        return None
+    for backup in backups:
+        made = _backup_time(backup)
+        if made is None or moment - made > CORRUPT_VISIBLE_FOR:
+            continue
+        if newest is None or made > newest[0]:
+            newest = (made, backup)
+    return newest[1] if newest else None
 
 
 def _prune(box: Outbox, now: datetime.datetime) -> None:
@@ -683,16 +745,26 @@ def summarize(now: datetime.datetime | None = None) -> Summary:
             summary.dead += 1
     summary.last_error_type = box.last_failure.get("error_type", "")
     summary.last_failure_at = box.last_failure.get("at", "")
+    backup = recent_corrupt_backup(moment)
+    if backup is not None:
+        summary.corrupt_backup = backup.name
     if corrupt:
+        summary.outbox_corrupt = True
         summary.last_error_type = "OutboxCorrupt"
     return summary
 
 
 def has_trouble(summary: Summary) -> bool:
+    """Something the owner should see: undelivered, stuck or a corrupt outbox.
+
+    A recovered corruption keeps showing while its backup is recent; an old
+    ``last_failure`` of OutboxCorrupt alone does not keep the alarm on forever.
+    """
     return bool(
         summary.dead
         or summary.stale_pending
-        or summary.last_error_type == "OutboxCorrupt"
+        or summary.outbox_corrupt
+        or summary.corrupt_backup
     )
 
 
@@ -706,6 +778,10 @@ def failure_line(now: datetime.datetime | None = None) -> str | None:
         parts.append(f"{summary.dead} undelivered")
     if summary.stale_pending:
         parts.append(f"{summary.stale_pending} stuck")
+    if summary.outbox_corrupt:
+        parts.append("outbox unreadable")
+    elif summary.corrupt_backup:
+        parts.append(f"a corrupt outbox was backed up as {summary.corrupt_backup}")
     cause = (
         f" (last error: {summary.last_error_type})" if summary.last_error_type else ""
     )

@@ -29,6 +29,7 @@ run.py / daemon.py  ──record──▶  $DELEGATA_HOME/notifications/outbox.j
 - `delegata/notify.py` records events. The run loop and the daemon only write to the outbox. They never send anything and never read the bot token.
 - The bot (`delegata/telegram/alerts.py`) sends from the outbox. If the bot is not running, alerts wait in the outbox and `delegata doctor` says so.
 - The outbox is one JSON file guarded by a lock file, so the daemon, the CLI and the bot can share it. It also records when each waiting approval was first noticed (`first_seen`), so task files need no new field.
+- If `outbox.json` cannot be read, the next write copies it to `notifications/outbox.corrupt-<unix time>` and starts a fresh outbox. The original is copied, not moved, so if that write also fails (a full disk, say) the unreadable file stays in place and is still reported. Retries reuse one backup rather than making a new one each time. Alerts in the unreadable file are lost.
 - Delivery is at-least-once, on purpose: Telegram has no idempotency key, and a lost alert is worse than a repeated one. Each chat's send is recorded as soon as it succeeds, so a crash between a send and its bookkeeping repeats at most that one chat's digest on the next tick.
 
 ### Dedup
@@ -51,6 +52,7 @@ run.py / daemon.py  ──record──▶  $DELEGATA_HOME/notifications/outbox.j
 - `delegata doctor` has a **Notifications** section: whether Telegram alerts are configured, how many alerts are pending and the oldest one, how many could not be delivered, and the last error type. Alerts pending more than 15 minutes, or any undelivered alert, fail the check.
 - `delegata briefing` and the Telegram briefing add an `Alerts failing: ...` line only when something is wrong.
 - The daemon records `ok: false` and a `failed` count in `logs/daemon-status.json` when a cycle had a failed run, and doctor warns about it.
+- A corrupt outbox shows in `doctor` and both briefings: as a failed check while `outbox.json` is still unreadable, then as a warning naming the backup for 7 days after it was replaced. The backup's contents are never shown.
 - `logs/telegram.log` records failures by error type only. Message text is never logged.
 
 ## Not in this change

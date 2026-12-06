@@ -226,6 +226,24 @@ def _notifications_section(report) -> int:
         if summary.stale_pending:
             detail += "; the bot may not be running or cannot send"
     problems += report(not summary.stale_pending, "Alerts waiting to send", detail)
+    if summary.outbox_corrupt:
+        problems += report(
+            False,
+            "Alert outbox readable",
+            "notifications/outbox.json cannot be read, and no alert has been "
+            "recorded since (check disk space and permissions)"
+            + (
+                f" (a copy is in notifications/{summary.corrupt_backup})"
+                if summary.corrupt_backup
+                else ""
+            ),
+        )
+    elif summary.corrupt_backup:
+        click.echo(
+            "  ⚠ A corrupt alert outbox was found and backed up as "
+            f"notifications/{summary.corrupt_backup}; alerts recorded before then "
+            "may be lost"
+        )
     cause = (
         f" (last error type: {summary.last_error_type})"
         if summary.last_error_type
