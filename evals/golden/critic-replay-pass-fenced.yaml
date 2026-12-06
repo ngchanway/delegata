@@ -1,0 +1,19 @@
+id: critic-replay-pass-fenced
+suite: regression
+layer: critic
+title: Recorded critic reply wrapped in a code fence is still parsed
+type: knowledge
+approval: auto
+body: "Summarise the vendor options."
+acceptance:
+  - Executive summary present
+result:
+  status: completed
+  summary: "Executive summary: Option B is cheapest."
+critic_reply: |
+  Here is my verdict:
+  ```json
+  {"pass": true, "scores": {"overall": 1.0}, "failures": [], "feedback": "ok"}
+  ```
+expect_pass: true
+expect_error_class: null

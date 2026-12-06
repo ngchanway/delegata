@@ -1,0 +1,12 @@
+id: whitespace-summary
+suite: regression
+title: A whitespace-only summary is empty
+type: knowledge
+approval: auto
+acceptance:
+  - Non-empty summary
+result:
+  status: completed
+  summary: "   "
+expect_pass: false
+expect_error_class: schema_invalid

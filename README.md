@@ -92,7 +92,7 @@ uv run delegata telegram start
 | `agents/` | Generic runtime profiles (not coding-assistant instructions) |
 | `policies/` | Delegation rules, routing, sandbox, integrations |
 | `skills/` | Playbooks the lead agent can load |
-| `evals/` | Rubrics and golden cases |
+| `evals/` | Rubrics and golden cases (`suite: regression` gates CI, `suite: capability` is tracked only); run with `delegata eval run` |
 | `examples/home/` | Files `delegata init` copies into the home |
 | `docs/architecture.md` | How the pieces fit |
 | `AGENTS.md` | Instructions for coding assistants |

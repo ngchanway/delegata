@@ -1,0 +1,12 @@
+id: worker-error
+suite: regression
+title: A worker error is classed worker_error
+type: knowledge
+approval: auto
+acceptance:
+  - Non-empty summary
+result:
+  status: error
+  error: "Rate limit exceeded"
+expect_pass: false
+expect_error_class: worker_error

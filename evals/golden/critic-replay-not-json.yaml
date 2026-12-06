@@ -1,0 +1,15 @@
+id: critic-replay-not-json
+suite: regression
+layer: critic
+title: A critic reply that is not JSON fails closed
+type: knowledge
+approval: auto
+body: "Summarise the vendor options."
+acceptance:
+  - Executive summary present
+result:
+  status: completed
+  summary: "Executive summary: Option B."
+critic_reply: "Sure, this looks great to me!"
+expect_pass: false
+expect_error_class: quality_fail

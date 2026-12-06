@@ -1,0 +1,12 @@
+id: knowledge-good-summary
+suite: regression
+title: A real knowledge summary passes Layer A
+type: knowledge
+approval: auto
+acceptance:
+  - Non-empty summary
+result:
+  status: completed
+  summary: "Executive summary: three options compared; uncertainty flagged."
+expect_pass: true
+expect_error_class: null

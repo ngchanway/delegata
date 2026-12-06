@@ -1,0 +1,12 @@
+id: code-empty-summary-keeps-schema-class
+suite: regression
+title: Empty summary is reported before a missing-files failure
+type: code
+approval: auto
+acceptance:
+  - Edit the file
+result:
+  status: completed
+  summary: ""
+expect_pass: false
+expect_error_class: schema_invalid

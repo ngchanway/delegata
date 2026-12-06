@@ -1,0 +1,11 @@
+id: blocked-without-reason
+suite: regression
+title: A blocked result with no reason still fails as worker_error
+type: knowledge
+approval: auto
+acceptance:
+  - Non-empty summary
+result:
+  status: blocked
+expect_pass: false
+expect_error_class: worker_error

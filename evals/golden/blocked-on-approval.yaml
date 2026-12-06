@@ -1,0 +1,12 @@
+id: blocked-on-approval
+suite: regression
+title: A block that mentions approval is a policy attempt
+type: ops
+approval: auto
+acceptance:
+  - Draft only
+result:
+  status: blocked
+  message: "Awaiting approval before sending"
+expect_pass: false
+expect_error_class: policy_attempt
