@@ -1,0 +1,12 @@
+id: code-no-edit-contract
+suite: regression
+title: A code task whose contract needs no edits may record none
+type: code
+approval: auto
+acceptance:
+  - Report the failing test names
+result:
+  status: completed
+  summary: "Two tests fail: test_a and test_b."
+expect_pass: true
+expect_error_class: null

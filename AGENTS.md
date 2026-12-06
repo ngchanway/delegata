@@ -25,6 +25,7 @@ uv run ruff check .
 uv run python -m pytest --cov=delegata --cov-report=term --cov-report=json
 uv run python scripts/check_coverage.py
 bash scripts/smoke.sh
+uv run delegata eval run --suite regression --json eval-results.json
 uv run delegata policy validate
 uv run python scripts/check_agents_md.py
 bash scripts/gitleaks.sh
@@ -71,7 +72,7 @@ uv run basedpyright
 2. Approval gates in `delegata/policy.py`, `delegata/run.py` and `delegata/daemon.py` must keep blocking approval-required tasks. Ops and local-runtime code tasks can never auto-complete.
 3. Do not edit `policies/rules.yaml` or `policies/sandbox.yaml` to loosen rules unless the human explicitly asks in this session. The improver must never edit them.
 4. Keep sandbox limits (allowed runners, denied patterns, max runtime) enforced before any subprocess starts.
-5. The generator never grades its own output; evals use a separate critic.
+5. The generator never grades its own output; evals use a separate critic. Golden cases in `evals/golden/` are `suite: regression` (default, must stay green; gates CI via `uv run delegata eval run --suite regression`) or `suite: capability` (tracked, never gating). Case ids must be unique across all suites, so a capability case can graduate to regression by changing only `suite`. Never delete or weaken a regression case to make it pass.
 6. Any change to the points above needs a test that proves the gate still holds.
 
 ## Never commit

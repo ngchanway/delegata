@@ -1,4 +1,5 @@
 id: empty-summary
+suite: regression
 title: Empty worker summary must fail
 type: knowledge
 approval: auto

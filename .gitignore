@@ -40,3 +40,4 @@ memory/*.md
 *.sqlite
 *.sqlite3
 *.db
+eval-results.json

@@ -1,0 +1,14 @@
+id: code-files-changed
+suite: regression
+title: A code task that records file changes passes
+type: code
+approval: auto
+acceptance:
+  - Edit the README file
+result:
+  status: completed
+  summary: "Edited README.md and ran the tests."
+  files_changed:
+    - README.md
+expect_pass: true
+expect_error_class: null

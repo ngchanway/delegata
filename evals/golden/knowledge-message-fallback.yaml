@@ -1,0 +1,12 @@
+id: knowledge-message-fallback
+suite: regression
+title: A summary carried in message still counts
+type: knowledge
+approval: auto
+acceptance:
+  - Non-empty summary
+result:
+  status: completed
+  message: "Drafted the memo and cited sources."
+expect_pass: true
+expect_error_class: null

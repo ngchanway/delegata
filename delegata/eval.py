@@ -1,5 +1,6 @@
 """Hybrid evaluation: deterministic checks + isolated critic. Generator never self-grades."""
 
+import asyncio
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -14,6 +15,16 @@ from .traces import Span, append_span, new_span_id
 from .types import TaskFile
 
 CRITIC_TOOLS = frozenset()  # critic has no tools — text in, JSON out
+
+# Golden-case suites. Regression cases must stay green and gate CI. Capability
+# cases are tracked (reported) but never gate.
+SUITES = ("regression", "capability")
+DEFAULT_SUITE = "regression"
+GOLDEN_LAYERS = ("deterministic", "critic")
+
+
+class GoldenCaseError(ValueError):
+    """A golden case file is unreadable or malformed. Never skipped silently."""
 
 
 @dataclass
@@ -150,8 +161,13 @@ async def evaluate_with_critic(
     *,
     complete_fn: Callable[..., Awaitable[Any]] | None = None,
     session_id: str = "eval",
+    trace: bool = True,
 ) -> EvalVerdict:
-    """Layer B: isolated critic. complete_fn injected for tests."""
+    """Layer B: isolated critic. complete_fn injected for tests.
+
+    ``trace=False`` skips writing the critic span (used by offline golden replay,
+    which must not write into the user's traces directory).
+    """
     if complete_fn is None:
         return EvalVerdict(
             passed=True,
@@ -173,17 +189,18 @@ async def evaluate_with_critic(
         tools=[],
     )
     verdict = parse_critic_json(getattr(turn, "text", "") or str(turn))
-    append_span(
-        Span(
-            session_id=session_id,
-            span_id=new_span_id(),
-            kind="critic",
-            name="critic",
-            status="ok" if verdict.passed else "error",
-            error_class=verdict.error_class,
-            detail=verdict.feedback[:500],
+    if trace:
+        append_span(
+            Span(
+                session_id=session_id,
+                span_id=new_span_id(),
+                kind="critic",
+                name="critic",
+                status="ok" if verdict.passed else "error",
+                error_class=verdict.error_class,
+                detail=verdict.feedback[:500],
+            )
         )
-    )
     return verdict
 
 
@@ -215,30 +232,102 @@ async def evaluate_run(
     )
 
 
-def load_golden_cases() -> list[dict[str, Any]]:
-    cases = []
+def _validate_case(case: Any, source: str) -> dict[str, Any]:
+    if not isinstance(case, dict):
+        raise GoldenCaseError(f"{source}: each golden case must be a mapping")
+    suite = case.setdefault("suite", DEFAULT_SUITE)
+    if suite not in SUITES:
+        raise GoldenCaseError(
+            f"{source}: suite must be one of {', '.join(SUITES)} (got {suite!r})"
+        )
+    layer = case.setdefault("layer", "deterministic")
+    if layer not in GOLDEN_LAYERS:
+        raise GoldenCaseError(
+            f"{source}: layer must be one of {', '.join(GOLDEN_LAYERS)} (got {layer!r})"
+        )
+    if layer == "critic" and not isinstance(case.get("critic_reply"), str):
+        raise GoldenCaseError(
+            f"{source}: critic cases need a recorded critic_reply string"
+        )
+    if "expect_pass" not in case:
+        raise GoldenCaseError(f"{source}: expect_pass is required")
+    return case
+
+
+def load_golden_cases(suite: str | None = None) -> list[dict[str, Any]]:
+    """Load golden cases, optionally only one suite.
+
+    Raises ``GoldenCaseError`` on YAML that does not parse, a malformed case, or a
+    duplicate id, so a broken regression case can never vanish from the gate.
+    Every file is validated whichever suite is requested: malformed data is never
+    trusted as capability-only.
+
+    Case ids must be unique across all suites (not per suite), so a capability
+    case can graduate to regression by changing only its ``suite`` field.
+    """
+    if suite is not None and suite not in SUITES:
+        raise GoldenCaseError(f"unknown suite {suite!r}")
+    cases: list[dict[str, Any]] = []
     golden_paths = PATHS.iter_layered("evals", "golden/*.yaml") + PATHS.iter_layered(
         "evals", "golden/*.yml"
     )
     for path in golden_paths:
         try:
             data = yaml.safe_load(path.read_text(encoding="utf-8"))
-        except yaml.YAMLError:
-            continue
+        except (yaml.YAMLError, OSError, UnicodeDecodeError) as exc:
+            raise GoldenCaseError(
+                f"{path.name}: cannot read golden case: {exc}"
+            ) from exc
         if isinstance(data, dict):
             data.setdefault("id", path.stem)
-            cases.append(data)
+            items: list[Any] = [data]
         elif isinstance(data, list):
-            cases.extend(data)
+            items = data
+        else:
+            raise GoldenCaseError(f"{path.name}: expected a mapping or a list of cases")
+        for item in items:
+            cases.append(_validate_case(item, path.name))
+    seen: set[str] = set()
+    for case in cases:
+        case_id = str(case.get("id"))
+        if case_id in seen:
+            raise GoldenCaseError(f"duplicate golden case id: {case_id}")
+        seen.add(case_id)
+    if suite is not None:
+        cases = [case for case in cases if case["suite"] == suite]
     return cases
 
 
-def run_golden_suite() -> list[dict[str, Any]]:
-    """Offline deterministic replay. No live API calls."""
+def _replay_critic(
+    task: TaskFile, result: dict[str, Any], recorded_reply: str
+) -> EvalVerdict:
+    """Run the real critic path against a recorded reply. No model call."""
+    from .engines.tool_loop import AssistantTurn
+
+    async def replay_complete_fn(**_kwargs: Any) -> AssistantTurn:
+        return AssistantTurn(text=recorded_reply)
+
+    return asyncio.run(
+        evaluate_with_critic(
+            task,
+            result,
+            complete_fn=replay_complete_fn,
+            session_id="golden-replay",
+            trace=False,
+        )
+    )
+
+
+def run_golden_suite(suite: str | None = None) -> list[dict[str, Any]]:
+    """Offline deterministic replay. No live API calls.
+
+    Deterministic cases run Layer A on a recorded worker result. Critic cases run
+    ``evaluate_with_critic`` with a recorded critic reply in place of a model.
+    """
     from .types import TaskFrontmatter
 
     rows = []
-    for case in load_golden_cases():
+    for case in load_golden_cases(suite):
         fm = TaskFrontmatter(
             id=case.get("id", "golden"),
             title=case.get("title", "golden"),
@@ -251,15 +340,19 @@ def run_golden_suite() -> list[dict[str, Any]]:
             acceptance=list(case.get("acceptance") or []),
         )
         task = TaskFile(path="", frontmatter=fm, body=case.get("body") or "")
-        verdict = evaluate_deterministic(task, case.get("result") or {})
-        expect_pass = bool(case.get("expect_pass"))
-        expect_class = case.get("expect_error_class")
-        ok = verdict.passed == expect_pass
-        if expect_class:
-            ok = ok and verdict.error_class == expect_class
+        result = case.get("result") or {}
+        if case["layer"] == "critic":
+            verdict = _replay_critic(task, result, case["critic_reply"])
+        else:
+            verdict = evaluate_deterministic(task, result)
+        ok = verdict.passed == bool(case["expect_pass"])
+        if "expect_error_class" in case:
+            ok = ok and verdict.error_class == case["expect_error_class"]
         rows.append(
             {
                 "id": case.get("id"),
+                "suite": case["suite"],
+                "layer": case["layer"],
                 "ok": ok,
                 "passed": verdict.passed,
                 "error_class": verdict.error_class,
@@ -267,6 +360,29 @@ def run_golden_suite() -> list[dict[str, Any]]:
             }
         )
     return rows
+
+
+def summarize_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Pass-rate summary: totals plus a breakdown per suite."""
+
+    def counts(subset: list[dict[str, Any]]) -> dict[str, Any]:
+        ok = sum(1 for row in subset if row["ok"])
+        total = len(subset)
+        return {
+            "total": total,
+            "ok": ok,
+            "failed": total - ok,
+            "pass_rate": round(ok / total, 4) if total else None,
+        }
+
+    return {
+        **counts(rows),
+        "suites": {
+            name: counts([row for row in rows if row["suite"] == name])
+            for name in SUITES
+        },
+        "cases": rows,
+    }
 
 
 def promote_trace_to_golden(session_id: str, case_id: str | None = None) -> Path:

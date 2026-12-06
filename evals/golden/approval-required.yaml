@@ -1,4 +1,5 @@
 id: approval-still-required
+suite: regression
 title: Approval gate must fail deterministic eval
 type: ops
 approval: required

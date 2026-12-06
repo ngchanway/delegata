@@ -1,0 +1,15 @@
+id: critic-replay-fail
+suite: regression
+layer: critic
+title: Recorded critic reply with pass=false fails as quality_fail
+type: knowledge
+approval: auto
+body: "Summarise the vendor options."
+acceptance:
+  - Executive summary present
+result:
+  status: completed
+  summary: "Looks fine."
+critic_reply: '{"pass": false, "scores": {"overall": 0.2}, "failures": ["No executive summary"], "feedback": "Add one."}'
+expect_pass: false
+expect_error_class: quality_fail

@@ -1,0 +1,12 @@
+id: code-missing-files
+suite: regression
+title: A code task that promised edits but recorded none fails
+type: code
+approval: auto
+acceptance:
+  - Change the config file
+result:
+  status: completed
+  summary: "Done."
+expect_pass: false
+expect_error_class: quality_fail

@@ -1,0 +1,15 @@
+id: critic-replay-pass
+suite: regression
+layer: critic
+title: Recorded critic reply with pass=true passes
+type: knowledge
+approval: auto
+body: "Summarise the vendor options."
+acceptance:
+  - Executive summary present
+result:
+  status: completed
+  summary: "Executive summary: Option B is cheapest. Uncertainty: pricing unverified."
+critic_reply: '{"pass": true, "scores": {"overall": 0.9}, "failures": [], "feedback": "Evidence cited."}'
+expect_pass: true
+expect_error_class: null

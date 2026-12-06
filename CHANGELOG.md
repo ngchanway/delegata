@@ -8,8 +8,13 @@ for the 0.x line. The version is the `version` field in `pyproject.toml`.
 
 ## [Unreleased]
 
+### Added
+
+- Offline eval regression gate (part of #10). Golden cases in `evals/golden/` now carry `suite: regression` (the default, must stay green) or `suite: capability` (tracked, never gating). The regression suite grows from 2 to 16 cases: every Layer A branch with both passing and failing examples, plus critic replay cases that run `evaluate_with_critic` against recorded replies (pass, fenced pass, fail and non-JSON). `delegata eval run --suite regression|capability|golden --json <file>` writes per-case results and the pass rate, and exits 1 on any regression failure. CI runs it in the `tests` job and uploads `eval-results.json` as an artefact, so a regression fails the required `test` check. Runs are fully offline and cost nothing. The live capability job is not part of this change.
+
 ### Changed
 
+- `delegata eval run` now defaults to `--suite regression` (`--suite golden` still runs every case), and an unparseable or malformed golden file, or a duplicate case id, now fails the run instead of being skipped silently. `expect_error_class: null` is now enforced. With `--json`, a malformed run still writes the file, with `status: invalid` and the error, so the CI artefact keeps the reason. Case ids must be unique across all suites.
 - CI now runs basedpyright (added to the dev dependencies) in a `typecheck` job that feeds the required `test` check. Existing type errors are recorded in `.basedpyright/baseline.json` (78 errors), so new type errors fail CI. basedpyright's warning-level rules are set to `hint` in `pyrightconfig.json` so warnings neither fail CI nor enter the baseline. `pyrightconfig.json` is now the only type-checker config; the duplicate `[tool.pyright]` section was removed from `pyproject.toml`.
 - Type fixes: `Paths` now declares and explicitly assigns its directory attributes (previously set with `setattr` in a loop), and bare `dict`, `list`, `Callable` and `Pattern` annotations now have type arguments. No behaviour change.
 - CI runs the test gate on Python 3.12, 3.13, 3.14 and 3.15. 3.15 is non-blocking until `cffi` and `pydantic-core` publish cp315 wheels. A final `test` job reports success when the required matrix legs and the secret scan have passed.

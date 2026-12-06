@@ -1,8 +1,18 @@
 """Eval, traces, and improve CLI."""
 
+import json
+from pathlib import Path
+from typing import Any
+
 import click
 
-from delegata.eval import promote_trace_to_golden, run_golden_suite
+from delegata.eval import (
+    DEFAULT_SUITE,
+    GoldenCaseError,
+    promote_trace_to_golden,
+    run_golden_suite,
+    summarize_rows,
+)
 from delegata.improve import draft_proposal
 from delegata.traces import list_spans
 
@@ -56,27 +66,65 @@ def eval():
     pass
 
 
+def _write_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
 @eval.command(name="run")
-@click.option("--suite", default="golden", show_default=True)
-def eval_run(suite):
-    """Run the golden eval suite (deterministic, no live API)"""
-    if suite != "golden":
-        click.echo(f"Unknown suite: {suite}", err=True)
-        raise SystemExit(1)
-    rows = run_golden_suite()
+@click.option(
+    "--suite",
+    type=click.Choice(["regression", "capability", "golden"]),
+    default=DEFAULT_SUITE,
+    show_default=True,
+    help="regression gates, capability is tracked only, golden runs both",
+)
+@click.option(
+    "--json",
+    "json_path",
+    type=click.Path(dir_okay=False, path_type=Path),
+    help="Write per-case results and the pass rate to this file",
+)
+def eval_run(suite, json_path):
+    """Run the golden eval suite (offline replay, no live API)
+
+    Exits 1 if any regression case fails, or a golden file is malformed.
+    Capability cases are reported but never change the exit code.
+    """
+    try:
+        rows = run_golden_suite(None if suite == "golden" else suite)
+    except GoldenCaseError as exc:
+        click.echo(f"Invalid golden case: {exc}", err=True)
+        if json_path is not None:
+            # Keep the failure reason in the CI artefact (uploaded with if: always()).
+            _write_json(
+                json_path,
+                {"requested_suite": suite, "status": "invalid", "error": str(exc)},
+            )
+        raise SystemExit(1) from exc
+    summary = summarize_rows(rows)
+    if json_path is not None:
+        _write_json(json_path, {"requested_suite": suite, **summary})
     if not rows:
-        click.echo("No golden cases in evals/golden/.")
+        click.echo(f"No {suite} cases in evals/golden/.")
         return
-    failed = [row for row in rows if not row["ok"]]
     for row in rows:
         mark = "OK" if row["ok"] else "FAIL"
         click.echo(
-            f"  [{mark}] {row['id']} passed={row['passed']} class={row['error_class']}"
+            f"  [{mark}] {row['suite']}/{row['id']} passed={row['passed']} "
+            f"class={row['error_class']}"
         )
-    if failed:
-        click.echo(f"\n{len(failed)} golden case(s) failed.", err=True)
+    for name, counts in summary["suites"].items():
+        if counts["total"]:
+            click.echo(
+                f"\n{name}: {counts['ok']}/{counts['total']} ok "
+                f"(pass rate {counts['pass_rate']:.0%})"
+            )
+    failed_regression = summary["suites"]["regression"]["failed"]
+    if failed_regression:
+        click.echo(f"\n{failed_regression} regression case(s) failed.", err=True)
         raise SystemExit(1)
-    click.echo(f"\n{len(rows)} golden case(s) passed.")
+    click.echo("\nNo regression failures.")
 
 
 @eval.command(name="promote")
