@@ -29,7 +29,7 @@ run.py / daemon.py  ──record──▶  $DELEGATA_HOME/notifications/outbox.j
 - `delegata/notify.py` records events. The run loop and the daemon only write to the outbox. They never send anything and never read the bot token.
 - The bot (`delegata/telegram/alerts.py`) sends from the outbox. If the bot is not running, alerts wait in the outbox and `delegata doctor` says so.
 - The outbox is one JSON file guarded by a lock file, so the daemon, the CLI and the bot can share it. It also records when each waiting approval was first noticed (`first_seen`), so task files need no new field.
-- Delivery is at-least-once. A crash between a send and its bookkeeping can repeat one alert.
+- Delivery is at-least-once, on purpose: Telegram has no idempotency key, and a lost alert is worse than a repeated one. Each chat's send is recorded as soon as it succeeds, so a crash between a send and its bookkeeping repeats at most that one chat's digest on the next tick.
 
 ### Dedup
 

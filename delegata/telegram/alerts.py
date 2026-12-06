@@ -153,7 +153,11 @@ async def deliver_outbox(
     throttle: ChatThrottle | None = None,
     markup: Markup | None = None,
 ) -> DeliveryReport:
-    """Send what is due. Never raises: problems are recorded in the outbox."""
+    """Send what is due. Send problems are recorded in the outbox.
+
+    An outbox write error after a send propagates to the bot's tick, which logs
+    it; the unrecorded send is then repeated on the next tick (at-least-once).
+    """
     report = DeliveryReport()
     throttle = throttle or ChatThrottle()
     try:
@@ -187,7 +191,11 @@ async def deliver_outbox(
         notify.mark_skipped(stale, "no longer waiting for approval", now)
         report.skipped = len(stale)
 
-    delivered: dict[int, list[str]] = {}
+    # Delivery is at-least-once (see notify.record_delivery). Each successful
+    # send is saved straight away, so a crash mid-tick repeats at most the digest
+    # of the chat being sent to, not every chat already done. Failures are saved
+    # once at the end, so a failure counts as one attempt per tick however many
+    # chats it hit.
     failures: dict[str, notify.SendFailure] = {}
     for chat_id in chats:
         todo = [(e, t) for e, t in live if chat_id not in e.delivered_to]
@@ -212,12 +220,18 @@ async def deliver_outbox(
             for event, _task in todo:
                 failures.setdefault(event.id, failure)
         else:
-            delivered[chat_id] = [e.id for e, _t in todo]
+            notify.record_delivery(
+                delivered={chat_id: [e.id for e, _t in todo]},
+                failures={},
+                targets=chats,
+                now=now,
+            )
             report.sent += len(todo)
     report.failed = len(failures)
-    report.died = notify.record_delivery(
-        delivered=delivered, failures=failures, targets=chats, now=now
-    )
+    if failures:
+        report.died = notify.record_delivery(
+            delivered={}, failures=failures, targets=chats, now=now
+        )
     for event in report.died:
         log_event(
             f"alert dead id={event.id} kind={event.kind} error={event.last_error_type}"

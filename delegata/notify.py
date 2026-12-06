@@ -590,6 +590,14 @@ def record_delivery(
     once every target chat has it. A failure with ``retry_after`` (Telegram 429)
     waits that long and does not use up an attempt; any other failure counts and
     backs off 1, 5, then 30 minutes. The fifth failed attempt makes it dead.
+
+    Delivery is intentionally at-least-once. If the process dies after Telegram
+    accepted a message but before this runs, the event is still pending and is
+    sent again on the next tick. Telegram's sendMessage has no idempotency key,
+    so exactly-once is not possible, and marking an event "sending" first would
+    only trade that duplicate for a lost alert. A repeated alert is the safer
+    failure. The bot calls this after each chat's send, so the repeat is at most
+    one chat's digest.
     """
     moment = _now(now)
     died: list[Event] = []

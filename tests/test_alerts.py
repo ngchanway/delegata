@@ -491,3 +491,100 @@ def test_telegram_briefing_shows_alert_failures(tmp_paths):
             now=datetime.now(tz=UTC),
         )
     assert "Alerts failing: 1 undelivered (last error: Forbidden)" in briefing_text()
+
+
+# --- at-least-once: a crash between send and bookkeeping ------------------------------
+
+
+class Crash(Exception):
+    pass
+
+
+def crash_on_call(n: int):
+    """A record_delivery stand-in that behaves normally except on call ``n``."""
+    real = notify.record_delivery
+    calls = {"count": 0}
+
+    def wrapper(**kwargs: Any) -> list[notify.Event]:
+        calls["count"] += 1
+        if calls["count"] == n:
+            raise Crash("process died before bookkeeping")
+        return real(**kwargs)
+
+    return wrapper
+
+
+@pytest.mark.asyncio
+async def test_crash_after_send_resends_that_digest_once_then_marks_sent(tmp_paths):
+    settings([11])
+    notify.record_run_failed(make_task(task_id="t1", last_run="r"), "boom", now=at())
+    first = FakeBot()
+    with (
+        patch("delegata.notify.record_delivery", crash_on_call(1)),
+        pytest.raises(Crash),
+    ):
+        await deliver_outbox(first, now=at(), throttle=throttle())
+    assert len(first.sent) == 1  # Telegram accepted it
+    assert outbox()["events"][0]["status"] == "pending"  # but nothing was saved
+
+    second = FakeBot()
+    await deliver_outbox(second, now=at(1), throttle=throttle())
+    assert len(second.sent) == 1  # the one intended duplicate
+    assert second.sent[0]["text"] == first.sent[0]["text"]
+    assert outbox()["events"][0]["status"] == "sent"
+    assert outbox()["events"][0]["attempts"] == 0  # a crash is not a failed attempt
+
+    third = FakeBot()
+    await deliver_outbox(third, now=at(2), throttle=throttle())
+    assert third.sent == []
+
+
+@pytest.mark.asyncio
+async def test_crash_mid_tick_does_not_resend_to_chats_already_recorded(tmp_paths):
+    settings([111, 222])
+    notify.record_event(kind="run_failed", detail="x", dedup_key="k", now=at())
+    first = FakeBot()
+    # Chat 111 is sent and recorded; the crash hits after chat 222's send.
+    with (
+        patch("delegata.notify.record_delivery", crash_on_call(2)),
+        pytest.raises(Crash),
+    ):
+        await deliver_outbox(first, now=at(), throttle=throttle())
+    assert [m["chat_id"] for m in first.sent] == [111, 222]
+    assert outbox()["events"][0]["delivered_to"] == [111]
+
+    second = FakeBot()
+    await deliver_outbox(second, now=at(1), throttle=throttle())
+    assert [m["chat_id"] for m in second.sent] == [222]
+    assert outbox()["events"][0]["status"] == "sent"
+
+    third = FakeBot()
+    await deliver_outbox(third, now=at(2), throttle=throttle())
+    assert third.sent == []
+
+
+@pytest.mark.asyncio
+async def test_a_failure_on_every_chat_still_counts_one_attempt_per_tick(tmp_paths):
+    settings([111, 222])
+    notify.record_event(kind="run_failed", detail="x", dedup_key="k", now=at())
+    report = await deliver_outbox(
+        FakeBot(fail=NetworkError("down")), now=at(), throttle=throttle()
+    )
+    assert report.failed == 1 and report.sent == 0
+    stored = outbox()["events"][0]
+    assert stored["attempts"] == 1
+    assert require(notify._parse(stored["next_attempt"])) - at() == timedelta(minutes=1)
+
+
+@pytest.mark.asyncio
+async def test_partial_success_keeps_the_event_pending_and_counts_the_failure(
+    tmp_paths,
+):
+    settings([111, 222])
+    notify.record_event(kind="run_failed", detail="x", dedup_key="k", now=at())
+    bot = FakeBot(fail=[None, NetworkError("down")])
+    report = await deliver_outbox(bot, now=at(), throttle=throttle())
+    assert report.sent == 1 and report.failed == 1
+    stored = outbox()["events"][0]
+    assert stored["status"] == "pending"
+    assert stored["delivered_to"] == [111] and stored["attempts"] == 1
