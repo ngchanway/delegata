@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -50,6 +51,9 @@ class HeldMessage:
     chat_id: int
     text: str
     buttons: list[list[dict[str, str]]] = field(default_factory=list)
+    # Identifies the message so a send can be settled even if the list changed.
+    id: str = field(default_factory=lambda: secrets.token_hex(4))
+    attempts: int = 0
 
 
 @dataclass
@@ -236,6 +240,13 @@ def store_token(token: str) -> Path:
     return PATHS.home / ".env"
 
 
+def _as_int(value: object) -> int:
+    try:
+        return int(value) if isinstance(value, (int, str)) else 0
+    except ValueError:
+        return 0
+
+
 def load_state() -> BotState:
     path = state_path()
     if not path.is_file():
@@ -272,6 +283,8 @@ def load_state() -> BotState:
                 chat_id=chat_id,
                 text=str(item.get("text") or ""),
                 buttons=buttons,
+                id=str(item.get("id") or secrets.token_hex(4)),
+                attempts=_as_int(item.get("attempts")),
             )
         )
     tokens: dict[str, str] = {}
@@ -317,7 +330,13 @@ def save_state(state: BotState) -> None:
         "chats": state.chats,
         "last_briefing_date": state.last_briefing_date,
         "held": [
-            {"chat_id": item.chat_id, "text": item.text, "buttons": item.buttons}
+            {
+                "chat_id": item.chat_id,
+                "text": item.text,
+                "buttons": item.buttons,
+                "id": item.id,
+                "attempts": item.attempts,
+            }
             for item in state.held
         ],
     }

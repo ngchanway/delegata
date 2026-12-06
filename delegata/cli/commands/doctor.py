@@ -1,3 +1,5 @@
+import datetime
+
 import click
 import yaml
 
@@ -40,11 +42,20 @@ def doctor():
     )
     status = read_daemon_status()
     if status and status.get("last_cycle"):
-        problems += report(
-            True,
-            "Last successful daemon cycle",
-            f"{status['last_cycle']} (ran {status.get('ran', 0)})",
-        )
+        failed_runs = int(status.get("failed") or 0)
+        if status.get("ok") is False or failed_runs:
+            # Like blocked tasks below, a failed run is operational state: warn,
+            # but do not fail doctor. The alert itself is in Notifications.
+            click.echo(
+                f"  ⚠ Last daemon cycle had {failed_runs} failed run(s) — "
+                f"{status['last_cycle']}"
+            )
+        else:
+            problems += report(
+                True,
+                "Last successful daemon cycle",
+                f"{status['last_cycle']} (ran {status.get('ran', 0)})",
+            )
     else:
         click.echo("  - Last successful daemon cycle — none yet")
 
@@ -153,6 +164,8 @@ def doctor():
     else:
         click.echo("  ✓ No blocked tasks")
 
+    problems += _notifications_section(report)
+
     # Inbox parses
     inbox_bad = []
     for path in list_task_files(PATHS.inbox):
@@ -167,3 +180,78 @@ def doctor():
         click.echo(f"{problems} problem(s) found.", err=True)
         raise SystemExit(1)
     click.echo("All checks passed.")
+
+
+def _local(stamp: str) -> str:
+    """An outbox UTC timestamp in the machine's local time."""
+    try:
+        return (
+            datetime.datetime.fromisoformat(stamp)
+            .astimezone()
+            .strftime("%Y-%m-%d %H:%M %Z")
+        )
+    except ValueError:
+        return stamp
+
+
+def _notifications_section(report) -> int:
+    """Alert delivery: configured, waiting, undelivered. Returns problem count."""
+    from delegata.notify import summarize
+    from delegata.telegram.service import readiness_error
+
+    problems = 0
+    summary = summarize()
+    click.echo("\nNotifications:")
+    not_ready = readiness_error()
+    if not_ready:
+        stuck = summary.pending > 0
+        if stuck:
+            problems += report(
+                False,
+                "Telegram alerts configured",
+                f"{not_ready} ({summary.pending} alert(s) waiting)",
+            )
+        else:
+            click.echo(
+                f"  ⚠ Telegram alerts not configured — failures and approvals "
+                f"will not reach you ({not_ready})"
+            )
+    else:
+        problems += report(True, "Telegram alerts configured")
+    detail = ""
+    if summary.pending:
+        detail = f"{summary.pending} pending"
+        if summary.oldest_pending:
+            detail += f", oldest {_local(summary.oldest_pending)}"
+        if summary.stale_pending:
+            detail += "; the bot may not be running or cannot send"
+    problems += report(not summary.stale_pending, "Alerts waiting to send", detail)
+    if summary.outbox_corrupt:
+        problems += report(
+            False,
+            "Alert outbox readable",
+            "notifications/outbox.json cannot be read, and no alert has been "
+            "recorded since (check disk space and permissions)"
+            + (
+                f" (a copy is in notifications/{summary.corrupt_backup})"
+                if summary.corrupt_backup
+                else ""
+            ),
+        )
+    elif summary.corrupt_backup:
+        click.echo(
+            "  ⚠ A corrupt alert outbox was found and backed up as "
+            f"notifications/{summary.corrupt_backup}; alerts recorded before then "
+            "may be lost"
+        )
+    cause = (
+        f" (last error type: {summary.last_error_type})"
+        if summary.last_error_type
+        else ""
+    )
+    problems += report(
+        not summary.dead,
+        "No undelivered alerts",
+        f"{summary.dead} could not be delivered{cause}" if summary.dead else "",
+    )
+    return problems

@@ -13,6 +13,10 @@ Always set `approval: required` (or block auto-run) for:
 - Deleting data (files, DB rows, cloud resources)
 - Merging to protected branches without explicit task instruction
 
+### Exception: notices to the owner
+
+A notice to the owner's own allow-listed private Telegram chat is not an "external message" and needs no approval. It is the same channel as the daily briefing. The exception covers alerts about run failures, approvals waiting, and failed alert delivery, and nothing else. Anything sent to another person, group, channel or service still needs approval, and integration adapters stay draft-only.
+
 ## Approval: auto
 
 May set `approval: auto` when the task is limited to:
@@ -35,5 +39,5 @@ Ops tasks that only produce drafts/checklists in-repo may be overridden to `auto
 ## After run
 
 - Successful runs set task `status: review` unless policy marks task as safe for `done`.
-- Failed runs set `status: blocked` with error in run log.
+- Failed runs set `status: blocked` with error in run log, and queue an alert to the owner (see `docs/notifications.md`).
 - Never store `CURSOR_API_KEY` in this repository.
