@@ -72,11 +72,18 @@ class Outgoing:
     urgent: bool = True
 
 
+# A held message that still cannot be sent after this many ticks is dropped.
+MAX_HELD_ATTEMPTS = 5
+
+
 @dataclass
 class ScheduledMessage:
     chat_id: int
     text: str
     buttons: list[list[dict[str, str]]] = field(default_factory=list)
+    # "held" (a reply parked during quiet hours) or "briefing".
+    kind: str = "held"
+    held_id: str = ""
 
 
 def _pending_key(task_id: str) -> str:
@@ -301,6 +308,11 @@ def briefing_text() -> str:
         lines.append("Blocked:")
         for task in blocked[:10]:
             lines.append("• " + _brief_line(task))
+    from ..notify import failure_line
+
+    alert_problem = failure_line()
+    if alert_problem:
+        lines.append(alert_problem)
     return "\n".join(lines)
 
 
@@ -705,28 +717,75 @@ def hold_outgoing(
 
 
 def scheduled_messages(now: datetime | None = None) -> list[ScheduledMessage]:
-    """Briefing and any held non-urgent messages. Empty during quiet hours."""
+    """Briefing and any held non-urgent messages. Empty during quiet hours.
+
+    This only reads. Nothing is cleared or marked until ``settle_scheduled``
+    reports what was actually delivered, so a failed send is retried.
+    """
     moment = _now(now)
     settings = load_settings()
     if in_quiet_hours(moment, settings):
         return []
     state = load_state()
     outgoing: list[ScheduledMessage] = []
-    if state.held:
-        for item in state.held:
-            outgoing.append(
-                ScheduledMessage(
-                    chat_id=item.chat_id,
-                    text=item.text,
-                    buttons=item.buttons,
-                )
+    for item in state.held:
+        outgoing.append(
+            ScheduledMessage(
+                chat_id=item.chat_id,
+                text=item.text,
+                buttons=item.buttons,
+                kind="held",
+                held_id=item.id,
             )
-        state.held = []
+        )
     if briefing_due(moment, settings, state.last_briefing_date):
         text = redact_text(briefing_text(), settings=settings)
         for chat_id in target_chat_ids(settings):
             # Briefing has no inline buttons.
-            outgoing.append(ScheduledMessage(chat_id=chat_id, text=_clip(text)))
+            outgoing.append(
+                ScheduledMessage(chat_id=chat_id, text=_clip(text), kind="briefing")
+            )
+    return outgoing
+
+
+def settle_scheduled(
+    results: list[tuple[ScheduledMessage, bool]], now: datetime | None = None
+) -> None:
+    """Record which scheduled messages were delivered.
+
+    A delivered held message is removed. A failed one stays for the next tick
+    and, after MAX_HELD_ATTEMPTS, is dropped and reported as a notifier failure.
+    The briefing counts as sent for the day once any chat received it.
+    """
+    from .. import notify
+
+    if not results:
+        return
+    moment = _now(now)
+    settings = load_settings()
+    state = load_state()
+    done = {m.held_id for m, ok in results if m.kind == "held" and ok}
+    failed = {m.held_id for m, ok in results if m.kind == "held" and not ok}
+    kept: list[HeldMessage] = []
+    for item in state.held:
+        if item.id in done:
+            continue
+        if item.id in failed:
+            item.attempts += 1
+            if item.attempts >= MAX_HELD_ATTEMPTS:
+                log_event(f"held message dropped after {item.attempts} attempts")
+                notify.record_event(
+                    kind=notify.KIND_NOTIFIER_FAILED,
+                    detail=(
+                        "A held Telegram message could not be delivered after "
+                        f"{item.attempts} attempts and was dropped."
+                    ),
+                    dedup_key=f"{notify.KIND_NOTIFIER_FAILED}:held:{item.id}",
+                    now=moment,
+                )
+                continue
+        kept.append(item)
+    state.held = kept
+    if any(m.kind == "briefing" and ok for m, ok in results):
         state.last_briefing_date = local_date(moment, settings)
     save_state(state)
-    return outgoing

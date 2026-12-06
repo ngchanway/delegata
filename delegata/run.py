@@ -23,6 +23,7 @@ from .engines.models import ModelTier
 from .engines.retry import is_retryable_by_message
 from .locks import task_lock
 from .markdown import write_task_file
+from .notify import record_run_failed
 from .paths import PATHS
 from .policy import status_after_success, task_blocked_by_policy
 from .prompt import build_prompt, load_project_context
@@ -323,6 +324,7 @@ async def _execute_run(ctx: RunContext) -> RunResult:
         task.frontmatter.status = "queued"
         task.frontmatter.last_error = _one_line_error(reason)
         write_task_file(task.path, task.frontmatter, task.body)
+        record_run_failed(task, reason, setup=True)
         return RunResult(
             status="error",
             task_id=task.frontmatter.id,
@@ -361,6 +363,7 @@ async def _execute_run(ctx: RunContext) -> RunResult:
         task.frontmatter.last_run = datetime.datetime.now(tz=datetime.UTC).isoformat()
         write_task_file(task.path, task.frontmatter, task.body)
         print(f"\nRun failed: {reason}", file=sys.stderr)
+        record_run_failed(task, reason)
         return RunResult(
             status="error",
             task_id=task.frontmatter.id,
@@ -397,6 +400,7 @@ async def _execute_run(ctx: RunContext) -> RunResult:
         reason = _one_line_error(result.get("error"))
         message = f"Run failed: {reason}. Log: {log_path or 'n/a'}"
         print(f"\n{message}")
+        record_run_failed(task, reason)
         return RunResult(
             status="error",
             task_id=task.frontmatter.id,
@@ -439,6 +443,7 @@ async def _execute_run(ctx: RunContext) -> RunResult:
 
     if integration_error:
         print(f"\n{integration_error}")
+        record_run_failed(task, integration_error)
         return RunResult(
             status="error",
             task_id=task.frontmatter.id,

@@ -38,6 +38,7 @@ from delegata.telegram.service import (
     handle_text,
     hold_outgoing,
     scheduled_messages,
+    settle_scheduled,
 )
 from tests.conftest import require
 
@@ -187,6 +188,11 @@ def test_quiet_hours_hold_and_briefing(tmp_paths):
     with patch("delegata.telegram.service.briefing_text", return_value="Briefing body"):
         outgoing = scheduled_messages(now=morning)
     assert outgoing
+    # Reading schedules nothing as sent: that is settled after the send.
+    state = load_state()
+    assert state.last_briefing_date is None
+    assert len(state.held) == 1
+    settle_scheduled([(item, True) for item in outgoing], now=morning)
     state = load_state()
     assert state.last_briefing_date == "2026-06-02"
     assert state.held == []

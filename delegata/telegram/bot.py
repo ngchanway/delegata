@@ -8,7 +8,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+from .. import notify
 from ..config import get_credential
+from .alerts import ChatThrottle, deliver_outbox
 from .fallback import classify_message
 from .log import log_event
 from .service import (
@@ -20,6 +22,7 @@ from .service import (
     hold_outgoing,
     readiness_error,
     scheduled_messages,
+    settle_scheduled,
     should_classify,
 )
 from .transcribe import TranscribeError, transcribe_file
@@ -92,18 +95,29 @@ async def _post_shutdown(application) -> None:
 
 
 async def _clock(application) -> None:
+    throttle = ChatThrottle()
     while True:
         try:
-            await _flush_scheduled(application.bot)
+            await _flush_scheduled(application.bot, throttle)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             log_event(f"scheduler error {type(exc).__name__}")
+        try:
+            await deliver_outbox(application.bot, throttle=throttle, markup=_markup)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log_event(f"alert delivery error {type(exc).__name__}")
+            notify.note_failure(type(exc).__name__)
         await asyncio.sleep(_CLOCK_SECONDS)
 
 
-async def _flush_scheduled(bot) -> None:
+async def _flush_scheduled(bot, throttle: ChatThrottle | None = None) -> None:
+    throttle = throttle or ChatThrottle()
+    results = []
     for item in scheduled_messages():
+        await throttle.wait(item.chat_id)
         try:
             await bot.send_message(
                 chat_id=item.chat_id,
@@ -112,8 +126,13 @@ async def _flush_scheduled(bot) -> None:
             )
         except Exception as exc:
             log_event(
-                f"briefing send failed chat_id={item.chat_id} error={type(exc).__name__}"
+                f"{item.kind} send failed chat_id={item.chat_id} "
+                f"error={type(exc).__name__}"
             )
+            results.append((item, False))
+        else:
+            results.append((item, True))
+    settle_scheduled(results)
 
 
 def _markup_from_held(buttons: list[list[dict[str, str]]]):

@@ -10,6 +10,7 @@ for the 0.x line. The version is the `version` field in `pyproject.toml`.
 
 ### Added
 
+- Alerts for failed runs and waiting approvals (part of #11, first of two changes). Run failures (all four failure paths in `run.py`) and tasks newly waiting for approval (noticed by the daemon) are recorded in a durable outbox, `$DELEGATA_HOME/notifications/outbox.json`. The Telegram bot's 60-second tick sends them to the allow-listed private chats only, as one digest per tick, at most one message a second per chat, honouring Telegram's `retry_after`. Failures back off 1, 5, then 30 minutes and move to a dead list after 5 attempts; each dead alert queues a `notifier_failed` alert. Alerts ignore quiet hours, approval alerts carry the existing Approve/Reject buttons (high-risk tasks still need Confirm), key-like strings, bearer/basic values and URL credentials are scrubbed before anything is stored, and confidential tasks get a generic message. The daemon only records events: it never sends and never reads the bot token. `delegata doctor` has a Notifications section, and the briefings add an `Alerts failing` line when delivery is broken. `daemon-status.json` now has `ok: false` and a `failed` count when a cycle had a failed run. See `docs/notifications.md`. The approval reminder and timeout policy is the second change and is not included.
 - Offline eval regression gate (part of #10). Golden cases in `evals/golden/` now carry `suite: regression` (the default, must stay green) or `suite: capability` (tracked, never gating). The regression suite grows from 2 to 16 cases: every Layer A branch with both passing and failing examples, plus critic replay cases that run `evaluate_with_critic` against recorded replies (pass, fenced pass, fail and non-JSON). `delegata eval run --suite regression|capability|golden --json <file>` writes per-case results and the pass rate, and exits 1 on any regression failure. CI runs it in the `tests` job and uploads `eval-results.json` as an artefact, so a regression fails the required `test` check. Runs are fully offline and cost nothing. The live capability job is not part of this change.
 
 ### Changed
@@ -23,12 +24,16 @@ for the 0.x line. The version is the `version` field in `pyproject.toml`.
 - Type fixes in production code, shrinking the basedpyright baseline from 78 to 55 errors (the rest are in `tests/`): typed frontmatter coercion in `runlogs.py` (malformed numeric values still raise, and `runtime` is now stored as a string), keyring availability narrowing and `validate_key_format` returning `bool | None` in `config.py`, a typed `ENGINE_INFO` in the engines CLI, `inspect.isawaitable` in the clone tool dispatcher, `BaseRetryEngine` declared abstract, and `CodexEngine._get_api_key` annotated `str | None` like its base class.
 - Type fixes in `tests/` clear the last 55 basedpyright errors, so the baseline (`.basedpyright/baseline.json`) is removed and the `typecheck` job now fails on any type error. Tests narrow optional lookups with a `require()` helper in `tests/conftest.py` or `assert ... is not None`, build OpenAI errors as real `APIStatusError`s instead of assigning `status_code`, and use the declared `Literal` types for tiers, statuses and config sources. One rule-scoped `# pyright: ignore` remains, on the test that deliberately writes to a frozen dataclass.
 
+- `policies/delegation.md` now says a notice to the owner's own allow-listed private Telegram chat is not an external message and needs no approval. Anything sent to anyone else still does.
+
 ### Removed
 
 - Support for Python 3.10 and 3.11. The project now requires Python 3.12 or newer (`requires-python` in `pyproject.toml`).
 
 ### Fixed
 
+- The Telegram bot no longer loses messages when a send fails. `scheduled_messages()` used to clear held replies and mark the day's briefing as sent before sending, so one failed send dropped them silently. It now only reads; `settle_scheduled()` removes a held reply, or marks the briefing sent, after a successful send. A held reply that fails five ticks in a row is dropped and reported as a `notifier_failed` alert.
+- The daemon no longer discards the results of the runs it starts, and `daemon-status.json` no longer reports `ok: true` for a cycle in which every run failed.
 - `ClaudeEngine` no longer passes `temperature` to `client.messages.stream()`. The `anthropic` SDK no longer accepts that argument, so every Claude run through the engine failed with a `TypeError`; the mocked tests did not catch it, and a new test now checks the call against the real SDK signature.
 
 ## [0.1.0] - 2026-12-04

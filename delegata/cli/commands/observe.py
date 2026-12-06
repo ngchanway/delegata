@@ -130,6 +130,12 @@ def briefing():
     if rejects:
         click.echo(f"  User rejects:    {rejects}")
 
+    from delegata.notify import failure_line
+
+    alert_problem = failure_line()
+    if alert_problem:
+        click.echo(f"  {alert_problem}")
+
     if needs_approval:
         click.echo("\nAwaiting approval:")
         for t in needs_approval[:10]:

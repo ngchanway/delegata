@@ -10,6 +10,7 @@ checkout:
 |---|---|
 | Bot token | `$DELEGATA_HOME/.env` as `TELEGRAM_BOT_TOKEN` |
 | Allow-list, quiet hours, briefing time, whisper paths | `$DELEGATA_HOME/telegram.yaml` |
+| Alert outbox (events, dead list, first-seen times) | `$DELEGATA_HOME/notifications/outbox.json` |
 | Ephemeral state (button tokens, held messages) | `$DELEGATA_HOME/telegram-state.json` |
 | Operational log (no message bodies) | `$DELEGATA_HOME/logs/telegram.log` |
 
@@ -70,6 +71,12 @@ drafts only.
 
 High-risk approvals (ops tasks, external-action keywords, sandbox denied patterns) need a second
 **Confirm** tap or `confirm` on the approve command. Nothing bypasses `delegata/policy.py`.
+
+## Alerts
+
+The bot's 60-second tick also sends failure and approval alerts queued by the daemon and the run loop, to the allow-listed private chats only. They bypass quiet hours, retry with backoff, and show up in `delegata doctor` if they cannot be delivered. See [notifications.md](notifications.md).
+
+A failed send of a briefing or a held reply no longer loses it: it stays queued and is retried on the next tick, and a held reply that still fails after 5 ticks is dropped and reported as an alert failure.
 
 ## macOS (launchd)
 

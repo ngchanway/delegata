@@ -17,9 +17,10 @@ from .agents import load_agent_profile
 from .deps import build_task_index, dependencies_satisfied
 from .engines.index import assess_task_complexity
 from .markdown import write_task_file
+from .notify import one_line, record_run_failed, scan_approvals
 from .paths import PATHS
 from .policy import matches_auto_done, needs_approval_before_run
-from .run import run_task
+from .run import RunResult, run_task
 from .tasks import list_work_tasks
 from .types import TaskFile
 
@@ -40,14 +41,18 @@ def append_daemon_log(line: str) -> None:
         handle.write(line.rstrip() + "\n")
 
 
-def record_daemon_cycle(*, ran: int, auto_done: int) -> None:
-    """Stamp the last cycle that finished. Doctor reads this file."""
+def record_daemon_cycle(*, ran: int, auto_done: int, failed: int = 0) -> None:
+    """Stamp the last cycle that finished. Doctor reads this file.
+
+    ``ok`` is False when any run in the cycle failed.
+    """
     directory = PATHS.ensure("logs")
     payload = {
         "last_cycle": datetime.datetime.now().isoformat(timespec="seconds"),
         "ran": ran,
         "auto_done": auto_done,
-        "ok": True,
+        "failed": failed,
+        "ok": failed == 0,
     }
     (directory / "daemon-status.json").write_text(json.dumps(payload), encoding="utf-8")
 
@@ -61,6 +66,28 @@ def read_daemon_status() -> dict[str, Any] | None:
     except (OSError, json.JSONDecodeError):
         return None
     return loaded if isinstance(loaded, dict) else None
+
+
+def count_failures(
+    batch: list[TaskFile], results: list[RunResult | BaseException]
+) -> int:
+    """Failed runs in a cycle. An exception that escaped run_task also alerts.
+
+    run_task records its own run_failed alerts; an exception it did not catch has
+    not been recorded yet, so it is recorded here.
+    """
+    failed = 0
+    for task, result in zip(batch, results, strict=True):
+        if isinstance(result, BaseException):
+            failed += 1
+            record_run_failed(
+                task,
+                one_line(f"{type(result).__name__}: {result}"),
+                setup=True,
+            )
+        elif result.status == "error":
+            failed += 1
+    return failed
 
 
 def pid_file_path():
@@ -169,22 +196,27 @@ class Daemon:
         cycles = 0
         try:
             while not self._stop_event.is_set():
+                scan_approvals()
                 batch = runnable_queued_tasks(self.max_concurrent)
+                failed = 0
                 if batch:
                     print(
                         f"[daemon] running {len(batch)} task(s): "
                         + ", ".join(t.frontmatter.id for t in batch)
                     )
-                    await asyncio.gather(
+                    results = await asyncio.gather(
                         *(run_task(t.frontmatter.id) for t in batch),
                         return_exceptions=True,
                     )
+                    failed = count_failures(batch, list(results))
 
                 completed = auto_done_sweep()
                 ran = len(batch) if batch else 0
-                record_daemon_cycle(ran=ran, auto_done=completed)
+                record_daemon_cycle(ran=ran, auto_done=completed, failed=failed)
                 stamp = datetime.datetime.now().isoformat(timespec="seconds")
-                append_daemon_log(f"{stamp} cycle ran={ran} auto_done={completed}")
+                append_daemon_log(
+                    f"{stamp} cycle ran={ran} auto_done={completed} failed={failed}"
+                )
 
                 cycles += 1
                 if self.max_cycles is not None and cycles >= self.max_cycles:

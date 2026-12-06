@@ -9,6 +9,8 @@ uv run --directory /path/to/delegata delegata daemon start --cycles 1
 
 `delegata doctor` prints the active home and the last successful cycle, recorded in `$DELEGATA_HOME/logs/daemon-status.json`. The daemon also appends `$DELEGATA_HOME/logs/daemon.log` and rotates it past 1 MiB, keeping `daemon.log.1`.
 
+Each cycle the daemon also records any task newly waiting for approval, and every failed run, in the alert outbox (`$DELEGATA_HOME/notifications/`). It never sends anything itself and never reads the Telegram token: the Telegram bot delivers the alerts (see [notifications.md](notifications.md)). `daemon-status.json` has `ok: false` and a `failed` count when a cycle had a failed run, and `daemon.log` lines end with `failed=N`.
+
 Tasks with `approval: required` are skipped. Approve them with `delegata approve <task-id>`.
 
 ## macOS (launchd)
