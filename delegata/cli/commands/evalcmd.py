@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from typing import Any
 
 import click
 
@@ -65,6 +66,11 @@ def eval():
     pass
 
 
+def _write_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
 @eval.command(name="run")
 @click.option(
     "--suite",
@@ -89,12 +95,16 @@ def eval_run(suite, json_path):
         rows = run_golden_suite(None if suite == "golden" else suite)
     except GoldenCaseError as exc:
         click.echo(f"Invalid golden case: {exc}", err=True)
+        if json_path is not None:
+            # Keep the failure reason in the CI artefact (uploaded with if: always()).
+            _write_json(
+                json_path,
+                {"requested_suite": suite, "status": "invalid", "error": str(exc)},
+            )
         raise SystemExit(1) from exc
     summary = summarize_rows(rows)
     if json_path is not None:
-        json_path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {"requested_suite": suite, **summary}
-        json_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        _write_json(json_path, {"requested_suite": suite, **summary})
     if not rows:
         click.echo(f"No {suite} cases in evals/golden/.")
         return

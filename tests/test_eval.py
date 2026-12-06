@@ -267,6 +267,38 @@ def test_eval_run_cli_malformed_case_exits_nonzero(tmp_paths):
     assert "Invalid golden case" in result.output
 
 
+def test_eval_run_cli_malformed_case_writes_invalid_json(tmp_paths):
+    _write_case(tmp_paths, "broken.yaml", "id: [unclosed\n")
+    out = tmp_paths / "out" / "results.json"
+    result = CliRunner().invoke(
+        cli_main, ["eval", "run", "--suite", "regression", "--json", str(out)]
+    )
+    assert result.exit_code == 1
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert data["requested_suite"] == "regression"
+    assert data["status"] == "invalid"
+    assert "broken.yaml" in data["error"]
+    assert "cases" not in data and "pass_rate" not in data
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "suite: capability\nid: [unclosed\n",
+        _case(id="cap", suite="capability", layer="critic"),
+        yaml.safe_dump({"id": "cap", "suite": "capability"}),
+    ],
+    ids=["capability-bad-yaml", "capability-no-critic-reply", "capability-no-expect"],
+)
+def test_malformed_capability_case_still_fails_regression_gate(tmp_paths, text):
+    """Fail closed: malformed data is never trusted as capability-only."""
+    _write_case(tmp_paths, "good.yaml", _case(id="good"))
+    _write_case(tmp_paths, "cap.yaml", text)
+    result = CliRunner().invoke(cli_main, ["eval", "run", "--suite", "regression"])
+    assert result.exit_code == 1
+    assert "Invalid golden case" in result.output
+
+
 def test_eval_run_cli_no_cases_message(tmp_paths):
     result = CliRunner().invoke(cli_main, ["eval", "run", "--suite", "capability"])
     assert result.exit_code == 0

@@ -259,6 +259,11 @@ def load_golden_cases(suite: str | None = None) -> list[dict[str, Any]]:
 
     Raises ``GoldenCaseError`` on YAML that does not parse, a malformed case, or a
     duplicate id, so a broken regression case can never vanish from the gate.
+    Every file is validated whichever suite is requested: malformed data is never
+    trusted as capability-only.
+
+    Case ids must be unique across all suites (not per suite), so a capability
+    case can graduate to regression by changing only its ``suite`` field.
     """
     if suite is not None and suite not in SUITES:
         raise GoldenCaseError(f"unknown suite {suite!r}")

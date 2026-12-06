@@ -14,7 +14,7 @@ for the 0.x line. The version is the `version` field in `pyproject.toml`.
 
 ### Changed
 
-- `delegata eval run` now defaults to `--suite regression` (`--suite golden` still runs every case), and an unparseable or malformed golden file, or a duplicate case id, now fails the run instead of being skipped silently. `expect_error_class: null` is now enforced.
+- `delegata eval run` now defaults to `--suite regression` (`--suite golden` still runs every case), and an unparseable or malformed golden file, or a duplicate case id, now fails the run instead of being skipped silently. `expect_error_class: null` is now enforced. With `--json`, a malformed run still writes the file, with `status: invalid` and the error, so the CI artefact keeps the reason. Case ids must be unique across all suites.
 - CI now runs basedpyright (added to the dev dependencies) in a `typecheck` job that feeds the required `test` check. Existing type errors are recorded in `.basedpyright/baseline.json` (78 errors), so new type errors fail CI. basedpyright's warning-level rules are set to `hint` in `pyrightconfig.json` so warnings neither fail CI nor enter the baseline. `pyrightconfig.json` is now the only type-checker config; the duplicate `[tool.pyright]` section was removed from `pyproject.toml`.
 - Type fixes: `Paths` now declares and explicitly assigns its directory attributes (previously set with `setattr` in a loop), and bare `dict`, `list`, `Callable` and `Pattern` annotations now have type arguments. No behaviour change.
 - CI runs the test gate on Python 3.12, 3.13, 3.14 and 3.15. 3.15 is non-blocking until `cffi` and `pydantic-core` publish cp315 wheels. A final `test` job reports success when the required matrix legs and the secret scan have passed.
