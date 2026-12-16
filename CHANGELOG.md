@@ -32,6 +32,7 @@ for the 0.x line. The version is the `version` field in `pyproject.toml`.
 
 ### Fixed
 
+- Rejecting a task withdraws a prior Approve: `reject_task()` re-applies policy approval so Approve → Reject → Retry (Telegram or CLI reopen) cannot run a gated task as `approval: auto` or skip a fresh `approval_waiting` alert. Non-gated (`auto`) tasks stay `auto` on reject. (Issue #13 live Telegram finding.)
 - The Telegram bot no longer loses messages when a send fails. `scheduled_messages()` used to clear held replies and mark the day's briefing as sent before sending, so one failed send dropped them silently. It now only reads; `settle_scheduled()` removes a held reply, or marks the briefing sent, after a successful send. A held reply that fails five ticks in a row is dropped and reported as a `notifier_failed` alert.
 - The daemon no longer discards the results of the runs it starts, and `daemon-status.json` no longer reports `ok: true` for a cycle in which every run failed.
 - `ClaudeEngine` no longer passes `temperature` to `client.messages.stream()`. The `anthropic` SDK no longer accepts that argument, so every Claude run through the engine failed with a `TypeError`; the mocked tests did not catch it, and a new test now checks the call against the real SDK signature.

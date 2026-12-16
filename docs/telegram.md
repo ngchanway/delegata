@@ -71,6 +71,8 @@ drafts only.
 
 High-risk approvals (ops tasks, external-action keywords, sandbox denied patterns) need a second
 **Confirm** tap or `confirm` on the approve command. Nothing bypasses `delegata/policy.py`.
+Rejecting a task withdraws a prior Approve (policy is re-applied), so **Retry** cannot requeue a
+gated task as `approval: auto`; it waits for a fresh approval and a new `approval_waiting` alert.
 
 ## Alerts
 

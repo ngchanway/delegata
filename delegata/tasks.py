@@ -218,7 +218,12 @@ def complete_task(task_id: str, note: str | None = None) -> TaskFile | None:
 
 
 def reject_task(task_id: str, reason: str) -> TaskFile | None:
-    """Block a task with a rejection reason, cross-referencing the latest run log."""
+    """Block a task with a rejection reason, cross-referencing the latest run log.
+
+    Also withdraws any prior Approve: policy is re-applied so Retry/reopen cannot
+    run a previously gated task without a fresh approval. Tasks that policy leaves
+    as ``auto`` stay ``auto`` (a reject of a non-gated task does not invent a gate).
+    """
     from .runlogs import latest_run_log
 
     task = find_task_by_id(task_id)
@@ -227,6 +232,12 @@ def reject_task(task_id: str, reason: str) -> TaskFile | None:
 
     task.frontmatter.status = "blocked"
     task.frontmatter.last_error = f"Rejected: {reason}"
+    # Re-apply policy before appending the rejection note so the note cannot
+    # influence keyword matching. ``approve_task`` sets approval to auto; without
+    # this restore, Telegram Retry / ``reopen_task`` would leave a gated task
+    # runnable and skip a new ``approval_waiting`` alert.
+    combined = f"{task.frontmatter.title}\n{task.body}"
+    task.frontmatter.approval = infer_approval(task.frontmatter.type, combined)
 
     log = latest_run_log(task_id)
     log_ref = f" (run: {log.path.name})" if log else ""

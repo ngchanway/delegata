@@ -41,8 +41,8 @@ Credentials resolve keyring, then `$DELEGATA_HOME/.env`, then the shell environm
 - **capture_to_inbox()** - Create markdown files from text; resolve project tags via registry
 - **triage_inbox()** - Infer type/agent/approval, fill `repo` from registry, move to work/
 - **find_next_queued_task()** - Dependency-aware queue (priority: high > normal > low)
-- **approve_task()** - Override approval gate
-- **complete_task() / reject_task() / reopen_task()** - Review workflow (CLI: `delegata task done|reject|reopen`)
+- **approve_task()** - Override approval gate (`approval` → `auto`)
+- **complete_task() / reject_task() / reopen_task()** - Review workflow (CLI: `delegata task done|reject|reopen`). `reject_task()` re-applies policy approval so a later reopen cannot run a previously gated task without a fresh Approve.
 
 ### 2. Execution (`delegata/run.py`)
 - **prepare_run()** - Resolve task, agent, prompt, engine selection into a `RunContext`
@@ -170,7 +170,7 @@ Tasks with `depends_on: [id1, id2]`:
 - Destructive operations
 - Tasks matching external-action keywords or sandbox denied patterns
 
-Override: `uv run delegata approve <task-id>` changes approval → auto
+Override: `uv run delegata approve <task-id>` changes approval → auto. Rejecting re-applies policy (`infer_approval`), so Approve then Reject then Retry cannot skip the gate.
 
 ## Extension Points
 
