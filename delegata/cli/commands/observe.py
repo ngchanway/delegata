@@ -1,7 +1,13 @@
 import datetime
+import json
 
 import click
 
+from delegata.approvals import (
+    briefing_lines,
+    format_decision_line,
+    list_decisions,
+)
 from delegata.runlogs import list_run_logs
 from delegata.status import summarize_by_status
 from delegata.tasks import list_work_tasks
@@ -136,6 +142,12 @@ def briefing():
     if alert_problem:
         click.echo(f"  {alert_problem}")
 
+    for line in briefing_lines(limit=5):
+        if line.startswith("Recent"):
+            click.echo(f"\n{line}")
+        else:
+            click.echo(line)
+
     if needs_approval:
         click.echo("\nAwaiting approval:")
         for t in needs_approval[:10]:
@@ -153,3 +165,29 @@ def briefing():
         click.echo("\nReady for review:")
         for t in review[:10]:
             click.echo(f"  • {t.frontmatter.id} — {t.frontmatter.title[:60]}")
+
+
+@click.command("audit")
+@click.option("--task-id", "task_id", default=None, help="Filter by task id")
+@click.option(
+    "--limit", default=20, show_default=True, type=int, help="Max rows (newest first)"
+)
+@click.option("--json", "as_json", is_flag=True, help="Emit JSON array")
+def audit(task_id: str | None, limit: int, as_json: bool) -> None:
+    """List approval and rejection decisions (append-only audit trail)"""
+    cap = max(limit, 0)
+    # Fetch one extra row so we can hint when more exist without a second full read.
+    entries = list_decisions(limit=cap + 1, task_id=task_id)
+    truncated = len(entries) > cap
+    if truncated:
+        entries = entries[:cap]
+    if as_json:
+        click.echo(json.dumps([entry.to_dict() for entry in entries], indent=2))
+        return
+    if not entries:
+        click.echo("No approval decisions recorded.")
+        return
+    for entry in entries:
+        click.echo(format_decision_line(entry))
+    if truncated:
+        click.echo(f"... and more (showing {cap}; raise --limit)")

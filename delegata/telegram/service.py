@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import hashlib
 import re
 import secrets
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
+from ..approvals import briefing_lines, task_fingerprint, telegram_actor
 from ..markdown import write_task_file
 from ..policy import task_blocked_by_policy
 from ..tasks import (
@@ -313,6 +313,7 @@ def briefing_text() -> str:
     alert_problem = failure_line()
     if alert_problem:
         lines.append(alert_problem)
+    lines.extend(briefing_lines(limit=5))
     return "\n".join(lines)
 
 
@@ -335,24 +336,6 @@ def _show(task_id: str, state: BotState) -> Outgoing:
 
 def _clear_pending(state: BotState, task_id: str) -> None:
     state.pending.pop(_pending_key(task_id), None)
-
-
-def task_fingerprint(task: TaskFile) -> str:
-    """Hash of fields a Confirm must still match."""
-    frontmatter = task.frontmatter
-    payload = "\n".join(
-        [
-            frontmatter.id,
-            frontmatter.status,
-            frontmatter.approval,
-            frontmatter.type,
-            frontmatter.title,
-            frontmatter.priority,
-            "1" if is_high_risk(task) else "0",
-            task.body,
-        ]
-    )
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def _ensure_pending(state: BotState, key: str, now: datetime, fingerprint: str) -> None:
@@ -401,6 +384,7 @@ def _try_confirm(
     now: datetime,
     *,
     missing_prompt: str,
+    actor: str,
 ) -> Outgoing | None:
     """Handle a Confirm attempt. Returns a reply, or None when Approve is needed."""
     key = _pending_key(task.frontmatter.id)
@@ -423,7 +407,7 @@ def _try_confirm(
             urgent=True,
         )
     _clear_pending(state, task.frontmatter.id)
-    return _commit_approve(task, state)
+    return _commit_approve(task, state, actor=actor)
 
 
 def _start_high_risk_confirm(
@@ -446,7 +430,9 @@ def _start_high_risk_confirm(
     )
 
 
-def _approve(task_id: str, confirm: bool, state: BotState, now: datetime) -> Outgoing:
+def _approve(
+    task_id: str, confirm: bool, state: BotState, now: datetime, *, actor: str
+) -> Outgoing:
     task = _find(task_id)
     if task is None:
         return Outgoing("No task with that id.", urgent=True)
@@ -461,6 +447,7 @@ def _approve(task_id: str, confirm: bool, state: BotState, now: datetime) -> Out
                 missing_prompt=(
                     "Nothing to confirm. Approve first. The task is unchanged."
                 ),
+                actor=actor,
             )
             assert reply is not None
             return reply
@@ -471,12 +458,12 @@ def _approve(task_id: str, confirm: bool, state: BotState, now: datetime) -> Out
             "High-risk approval. Send the same command again with "
             "'confirm', or tap Confirm. The task is unchanged.",
         )
-    return _commit_approve(task, state)
+    return _commit_approve(task, state, actor=actor)
 
 
-def _commit_approve(task: TaskFile, state: BotState) -> Outgoing:
+def _commit_approve(task: TaskFile, state: BotState, *, actor: str) -> Outgoing:
     _clear_pending(state, task.frontmatter.id)
-    updated = approve_task(task.frontmatter.id)
+    updated = approve_task(task.frontmatter.id, actor=actor, channel="telegram")
     if updated is None:
         return Outgoing("No task with that id.", urgent=True)
     if task_is_confidential(updated):
@@ -492,13 +479,13 @@ def _commit_approve(task: TaskFile, state: BotState) -> Outgoing:
     return Outgoing(text, buttons=_buttons_for(updated, state), urgent=True)
 
 
-def _reject(task_id: str, reason: str, state: BotState) -> Outgoing:
+def _reject(task_id: str, reason: str, state: BotState, *, actor: str) -> Outgoing:
     task = _find(task_id)
     if task is None:
         return Outgoing("No task with that id.", urgent=True)
     _clear_pending(state, task_id)
     note = reason.strip() or "Rejected from Telegram"
-    updated = reject_task(task.frontmatter.id, note)
+    updated = reject_task(task.frontmatter.id, note, actor=actor, channel="telegram")
     if updated is None:
         return Outgoing("No task with that id.", urgent=True)
     if task_is_confidential(updated):
@@ -535,7 +522,9 @@ def _retry(task_id: str, state: BotState) -> Outgoing:
     return _card(updated, "Queued again.", state)
 
 
-def _dispatch(intent: Intent, state: BotState, now: datetime) -> list[Outgoing]:
+def _dispatch(
+    intent: Intent, state: BotState, now: datetime, *, actor: str
+) -> list[Outgoing]:
     if intent.kind == "help":
         return [_help()]
     if intent.kind == "new":
@@ -547,9 +536,9 @@ def _dispatch(intent: Intent, state: BotState, now: datetime) -> list[Outgoing]:
     if intent.kind == "show":
         return [_show(intent.task_id, state)]
     if intent.kind == "approve":
-        return [_approve(intent.task_id, intent.confirm, state, now)]
+        return [_approve(intent.task_id, intent.confirm, state, now, actor=actor)]
     if intent.kind == "reject":
-        return [_reject(intent.task_id, intent.reason, state)]
+        return [_reject(intent.task_id, intent.reason, state, actor=actor)]
     if intent.kind == "retry":
         return [_retry(intent.task_id, state)]
     return [_help()]
@@ -587,7 +576,7 @@ def handle_text(
             intent = Intent("help")
     state = load_state()
     prune_expired_pending(state, moment)
-    replies = _dispatch(intent, state, moment)
+    replies = _dispatch(intent, state, moment, actor=telegram_actor(user_id))
     save_state(state)
     return [_guard(reply, settings) for reply in replies]
 
@@ -611,6 +600,7 @@ def handle_callback(
     state = load_state()
     prune_expired_pending(state, moment)
     task_id = state.tokens.get(token)
+    actor = telegram_actor(user_id)
     if not task_id:
         save_state(state)
         return [
@@ -640,11 +630,11 @@ def handle_callback(
         return [_guard(Outgoing(message, urgent=True), settings)]
 
     if action == "a":
-        reply = _callback_approve(task, state, moment, confirmed=False)
+        reply = _callback_approve(task, state, moment, confirmed=False, actor=actor)
     elif action == "c":
-        reply = _callback_approve(task, state, moment, confirmed=True)
+        reply = _callback_approve(task, state, moment, confirmed=True, actor=actor)
     elif action == "r":
-        reply = _reject(task_id, "", state)
+        reply = _reject(task_id, "", state, actor=actor)
     elif action == "y":
         reply = _retry(task_id, state)
     else:
@@ -659,6 +649,7 @@ def _callback_approve(
     now: datetime,
     *,
     confirmed: bool,
+    actor: str,
 ) -> Outgoing:
     if task.frontmatter.approval == "auto" and not is_high_risk(task):
         return _card(task, "Policy already allows this task to run.", state)
@@ -671,6 +662,7 @@ def _callback_approve(
                 missing_prompt=(
                     "Nothing to confirm. Tap Approve first. The task is unchanged."
                 ),
+                actor=actor,
             )
             assert reply is not None
             return reply
@@ -687,7 +679,7 @@ def _callback_approve(
             "Nothing to confirm. The task is unchanged.",
             urgent=True,
         )
-    return _commit_approve(task, state)
+    return _commit_approve(task, state, actor=actor)
 
 
 def hold_outgoing(

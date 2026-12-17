@@ -185,10 +185,24 @@ def triage_inbox() -> int:
     return moved
 
 
-def approve_task(task_id: str) -> TaskFile | None:
+def approve_task(
+    task_id: str,
+    *,
+    actor: str | None = None,
+    channel: str = "cli",
+) -> TaskFile | None:
+    from .approvals import (
+        as_channel,
+        default_cli_actor,
+        record_decision,
+        task_fingerprint,
+    )
+
     task = find_task_by_id(task_id)
     if not task:
         return None
+    fingerprint = task_fingerprint(task)
+    who = actor if actor is not None else default_cli_actor()
     # Remember the gate before clearing it so Reject can restore required for
     # both policy-inferred and explicitly frontmatter-gated tasks.
     if task.frontmatter.approval == "required":
@@ -197,6 +211,13 @@ def approve_task(task_id: str) -> TaskFile | None:
     if task.frontmatter.status == "review":
         task.frontmatter.status = "queued"
     write_task_file(task.path, task.frontmatter, task.body)
+    record_decision(
+        decision="approved",
+        task=task,
+        fingerprint=fingerprint,
+        actor=who,
+        channel=as_channel(channel),
+    )
     return task
 
 
@@ -242,7 +263,13 @@ def _approval_after_reject(task: TaskFile) -> None:
         task.frontmatter.approval = "auto"
 
 
-def reject_task(task_id: str, reason: str) -> TaskFile | None:
+def reject_task(
+    task_id: str,
+    reason: str,
+    *,
+    actor: str | None = None,
+    channel: str = "cli",
+) -> TaskFile | None:
     """Block a task with a rejection reason, cross-referencing the latest run log.
 
     Also withdraws any prior Approve so Retry/reopen cannot run a previously
@@ -250,11 +277,20 @@ def reject_task(task_id: str, reason: str) -> TaskFile | None:
     explicit ``approval: required`` in frontmatter (via the sticky ``gated``
     flag set on Approve). Genuinely ``auto`` tasks stay ``auto``.
     """
+    from .approvals import (
+        as_channel,
+        default_cli_actor,
+        record_decision,
+        task_fingerprint,
+    )
     from .runlogs import latest_run_log
 
     task = find_task_by_id(task_id)
     if not task:
         return None
+
+    fingerprint = task_fingerprint(task)
+    who = actor if actor is not None else default_cli_actor()
 
     task.frontmatter.status = "blocked"
     task.frontmatter.last_error = f"Rejected: {reason}"
@@ -264,6 +300,14 @@ def reject_task(task_id: str, reason: str) -> TaskFile | None:
     log_ref = f" (run: {log.path.name})" if log else ""
     task.body = f"{task.body}\n\n## Rejected\n\n{reason}{log_ref}"
     write_task_file(task.path, task.frontmatter, task.body)
+    record_decision(
+        decision="rejected",
+        task=task,
+        fingerprint=fingerprint,
+        actor=who,
+        channel=as_channel(channel),
+        reason=reason,
+    )
     return task
 
 

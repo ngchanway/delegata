@@ -1,5 +1,6 @@
 import click
 
+from delegata.approvals import default_cli_actor
 from delegata.status import format_status_table
 from delegata.tasks import (
     approve_task,
@@ -38,7 +39,7 @@ def status():
 @click.argument("task_id")
 def approve(task_id):
     """Approve ops or high-risk tasks before running"""
-    task_file = approve_task(task_id)
+    task_file = approve_task(task_id, actor=default_cli_actor(), channel="cli")
     if not task_file:
         click.echo(f"Task not found: {task_id}", err=True)
         raise click.Abort()
@@ -71,7 +72,7 @@ def done(task_id, note):
 @click.option("--reason", required=True, help="Why the output was rejected")
 def reject(task_id, reason):
     """Reject a task's output (sets status: blocked)"""
-    task_file = reject_task(task_id, reason)
+    task_file = reject_task(task_id, reason, actor=default_cli_actor(), channel="cli")
     if not task_file:
         click.echo(f"Task not found: {task_id}", err=True)
         raise click.Abort()
