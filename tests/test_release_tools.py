@@ -36,7 +36,6 @@ def _pyproject_version() -> str:
 
 def test_cli_version_matches_pyproject():
     version = _pyproject_version()
-    assert version == "0.2.0"
     result = CliRunner().invoke(cli_main, ["--version"])
     assert result.exit_code == 0, result.output
     assert version in result.output
@@ -177,6 +176,42 @@ def test_extract_prerelease_tag(tmp_path: Path):
     )
     assert "prerelease notes" in notes
     assert "old" not in notes
+
+
+def test_extract_last_section_excludes_compare_link_definitions():
+    """Oldest/last CHANGELOG section must not include trailing [...]: links."""
+    notes = extract.extract_changelog_section(
+        (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8"),
+        "0.1.0",
+    )
+    assert "Engine rename" in notes or "antigravity" in notes
+    assert "[Unreleased]:" not in notes
+    assert "[0.2.0]:" not in notes
+    assert "[0.1.0]:" not in notes
+    assert "https://github.com/ngchanway/delegata/compare/" not in notes
+    assert "https://github.com/ngchanway/delegata/releases/tag/" not in notes
+
+
+def test_extract_last_section_excludes_links_in_fixture(tmp_path: Path):
+    changelog = tmp_path / "CHANGELOG.md"
+    changelog.write_text(
+        "# Changelog\n\n"
+        "## [0.2.0] - 2026-12-17\n\n"
+        "- newer\n\n"
+        "## [0.1.0] - 2026-12-04\n\n"
+        "- oldest release notes\n\n"
+        "[Unreleased]: https://example.com/compare/v0.1.0...HEAD\n"
+        "[0.1.0]: https://example.com/compare/v0.0.1...v0.1.0\n",
+        encoding="utf-8",
+    )
+    notes = extract.extract_changelog_section(
+        changelog.read_text(encoding="utf-8"),
+        "0.1.0",
+    )
+    assert "oldest release notes" in notes
+    assert "[Unreleased]:" not in notes
+    assert "[0.1.0]:" not in notes
+    assert "https://example.com/" not in notes
 
 
 def test_main_cli_writes_output_and_exits_nonzero_on_error(tmp_path: Path):

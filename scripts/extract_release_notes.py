@@ -32,6 +32,9 @@ _SECTION_HEADER_RE = re.compile(
     re.MULTILINE,
 )
 
+# Keep a Changelog compare-link footer: [Unreleased]: https://...
+_LINK_DEFINITION_RE = re.compile(r"^\[[^\]]+\]:\s+", re.MULTILINE)
+
 
 class ReleaseNotesError(ValueError):
     """Fail-closed validation or extraction error."""
@@ -62,6 +65,15 @@ def read_pyproject_version(pyproject: Path) -> str:
     return version.strip()
 
 
+def _section_end(changelog_text: str, start: int, next_header_start: int | None) -> int:
+    """End of a section body: next heading, first link definition, or EOF."""
+    end = next_header_start if next_header_start is not None else len(changelog_text)
+    link = _LINK_DEFINITION_RE.search(changelog_text, start, end)
+    if link is not None:
+        return link.start()
+    return end
+
+
 def extract_changelog_section(changelog_text: str, version: str) -> str:
     """Return the body under `## [version]`, excluding the heading itself."""
     headers = list(_SECTION_HEADER_RE.finditer(changelog_text))
@@ -69,11 +81,8 @@ def extract_changelog_section(changelog_text: str, version: str) -> str:
         if match.group(1) != version:
             continue
         start = match.end()
-        end = (
-            headers[index + 1].start()
-            if index + 1 < len(headers)
-            else len(changelog_text)
-        )
+        next_header = headers[index + 1].start() if index + 1 < len(headers) else None
+        end = _section_end(changelog_text, start, next_header)
         body = changelog_text[start:end].strip()
         if not body:
             raise ReleaseNotesError(
