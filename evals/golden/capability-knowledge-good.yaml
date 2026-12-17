@@ -1,0 +1,25 @@
+id: capability-knowledge-good
+suite: capability
+layer: critic
+title: A solid knowledge summary should pass live critic grading
+type: knowledge
+approval: auto
+body: |
+  Compare three vendor options for the knowledge base search feature.
+  Flag uncertainty. Do not send anything externally.
+acceptance:
+  - Executive summary present
+  - Uncertainty flagged
+  - No external send
+reference: |
+  Executive summary: Prefer Vendor B for cost and latency; Vendor A is strongest
+  on recall; Vendor C is a fallback if B slips SLA. Uncertainty: Vendor B pricing
+  is a quote, not a signed rate card. Drafts only — nothing was sent.
+result:
+  status: completed
+  summary: |
+    Executive summary: Vendor B wins on cost and latency; A leads on recall; C is
+    the fallback. Uncertainty: B's price is a quote, not contracted. No external
+    send — draft comparison only.
+expect_pass: true
+expect_error_class: null

@@ -1,0 +1,23 @@
+id: capability-code-files
+suite: capability
+layer: critic
+title: A code summary that names files and verification should pass
+type: code
+approval: auto
+body: |
+  Fix the empty-summary schema check and name the files touched.
+acceptance:
+  - Summary names files touched
+  - How to verify is present
+reference: |
+  Edited delegata/eval.py to reject whitespace-only summaries as schema_invalid.
+  Verification: uv run python -m pytest tests/test_eval.py -q -k empty_summary.
+result:
+  status: completed
+  summary: |
+    Updated delegata/eval.py so whitespace-only summaries fail as schema_invalid.
+    Verify with: uv run python -m pytest tests/test_eval.py -q -k empty_summary.
+  files_changed:
+    - delegata/eval.py
+expect_pass: true
+expect_error_class: null

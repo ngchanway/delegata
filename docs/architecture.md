@@ -77,10 +77,14 @@ Credentials resolve keyring, then `$DELEGATA_HOME/.env`, then the shell environm
 - **Daemon** - Polls the queue, runs approval-cleared tasks, sweeps qualifying review tasks to done (never ops, never local-runtime code)
 - **Integration adapters** - Draft-only slack/email/github adapters, gated by `policies/integrations.yaml` and task approval; drafts land in `drafts/`
 
-### 7. CLI (`delegata/cli/`)
-- `main.py` registers commands from `commands/` modules: init, chat, tasks, run, plan, agents, engines, config, policy, projects, doctor, observe (stats/runs/briefing), daemon, telegram
+### 7. Evals (`delegata/eval.py`, `evals/`)
+- **Regression suite** — offline replay of golden cases; gates CI at $0 (`delegata eval run --suite regression`).
+- **Capability suite** — live LLM critic vs hand-labelled references; multi-trial (`pass@k` / `pass^k`) with a hard USD cost cap; weekly non-blocking workflow. Details: [evals.md](evals.md).
 
-### 8. Telegram (`delegata/telegram/`)
+### 8. CLI (`delegata/cli/`)
+- `main.py` registers commands from `commands/` modules: init, chat, tasks, run, plan, agents, engines, config, policy, projects, doctor, observe (stats/runs/briefing), daemon, telegram, eval, traces, improve
+
+### 9. Telegram (`delegata/telegram/`)
 - Long-polling bot (`delegata telegram start`); token and allow-list in `$DELEGATA_HOME`. Task actions call the same `tasks.py` / `policy.py` paths as the CLI.
 
 ## Data Flow
