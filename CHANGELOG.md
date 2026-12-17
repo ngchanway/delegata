@@ -8,22 +8,13 @@ for the 0.x line. The version is the `version` field in `pyproject.toml`.
 
 ## [Unreleased]
 
-### Changed
-
-- Layer B critic hardening (PR #31 review): blocking SDK calls are offloaded with
-  `asyncio.to_thread` and HTTP timeouts so critic timeouts actually fire; 
-  `apply_critic_outcome` re-reads under `task_lock` and never overwrites a human
-  Reject; daemon/spawn coordinate via pending→grading claims; daily spend ledger
-  fails closed on corrupt JSON with flock + atomic writes and reserve/settle;
-  integrations are deferred while `critic_verdict` is `pending`; daemon passes
-  empty summaries through to Layer A and isolates per-task critic errors;
-  `reject_task` / `reopen_task` clear stale `critic_verdict`; score parsing
-  rejects bool/NaN/±inf. Interrupted or failed critic calls after a `grading`
-  claim reset to `unavailable` (never stuck); the daemon reclaims stale
-  `grading` claims older than `max(2 * timeout_seconds, 120)`.
+## [0.2.0] - 2026-12-17
 
 ### Added
 
+- Automated GitHub Release workflow (`.github/workflows/release.yml`) on `v*` tags: validates the tag against `pyproject.toml`, extracts the matching `CHANGELOG.md` section via `scripts/extract_release_notes.py`, verifies `uv build`, and publishes a GitHub Release (prerelease tags marked automatically). No PyPI publish during 0.x.
+- `delegata --version` via Click's version option (package metadata); the bug issue template asks for that output.
+- Adversarial review checklist in `.github/pull_request_template.md`, and Development checks in `README.md` / the PR template synced with CI (`basedpyright`, eval regression).
 - Production Layer B LLM critic (#21). `policies/rules.yaml` gains a `critic:`
   block (`mode: off|unreviewed|always`, `max_daily_usd`, `timeout_seconds`;
   default `unreviewed` runs the critic only when a task would otherwise skip
@@ -43,6 +34,18 @@ for the 0.x line. The version is the `version` field in `pyproject.toml`.
 
 ### Changed
 
+- Layer B critic hardening (PR #31 review): blocking SDK calls are offloaded with
+  `asyncio.to_thread` and HTTP timeouts so critic timeouts actually fire;
+  `apply_critic_outcome` re-reads under `task_lock` and never overwrites a human
+  Reject; daemon/spawn coordinate via pending→grading claims; daily spend ledger
+  fails closed on corrupt JSON with flock + atomic writes and reserve/settle;
+  integrations are deferred while `critic_verdict` is `pending`; daemon passes
+  empty summaries through to Layer A and isolates per-task critic errors;
+  `reject_task` / `reopen_task` clear stale `critic_verdict`; score parsing
+  rejects bool/NaN/±inf. Interrupted or failed critic calls after a `grading`
+  claim reset to `unavailable` (never stuck); the daemon reclaims stale
+  `grading` claims older than `max(2 * timeout_seconds, 120)`.
+- `RELEASING.md` documents the automated tag-triggered GitHub Release workflow and states that 0.x ships via GitHub Releases only (no PyPI) because the CLI runs from a git checkout.
 - `delegata eval run` now defaults to `--suite regression` (`--suite golden` still runs every case), and an unparseable or malformed golden file, or a duplicate case id, now fails the run instead of being skipped silently. `expect_error_class: null` is now enforced. With `--json`, a malformed run still writes the file, with `status: invalid` and the error, so the CI artefact keeps the reason. Case ids must be unique across all suites.
 - CI now runs basedpyright (added to the dev dependencies) in a `typecheck` job that feeds the required `test` check. Existing type errors are recorded in `.basedpyright/baseline.json` (78 errors), so new type errors fail CI. basedpyright's warning-level rules are set to `hint` in `pyrightconfig.json` so warnings neither fail CI nor enter the baseline. `pyrightconfig.json` is now the only type-checker config; the duplicate `[tool.pyright]` section was removed from `pyproject.toml`.
 - Type fixes: `Paths` now declares and explicitly assigns its directory attributes (previously set with `setattr` in a loop), and bare `dict`, `list`, `Callable` and `Pattern` annotations now have type arguments. No behaviour change.
@@ -51,7 +54,6 @@ for the 0.x line. The version is the `version` field in `pyproject.toml`.
 - Upgrade `anthropic` from 2.12.0 to 2.17.0 and `openai` from 3.57.0 to 3.63.0. `httpx` stays at 0.28.1, the newest release that satisfies `python-telegram-bot` 22.8 (`httpx>=0.27,<0.29`). Dependabot is set to ignore `httpx` 0.29 and above until `python-telegram-bot` allows it, so a grouped upgrade cannot downgrade telegram the way #1 did.
 - Type fixes in production code, shrinking the basedpyright baseline from 78 to 55 errors (the rest are in `tests/`): typed frontmatter coercion in `runlogs.py` (malformed numeric values still raise, and `runtime` is now stored as a string), keyring availability narrowing and `validate_key_format` returning `bool | None` in `config.py`, a typed `ENGINE_INFO` in the engines CLI, `inspect.isawaitable` in the clone tool dispatcher, `BaseRetryEngine` declared abstract, and `CodexEngine._get_api_key` annotated `str | None` like its base class.
 - Type fixes in `tests/` clear the last 55 basedpyright errors, so the baseline (`.basedpyright/baseline.json`) is removed and the `typecheck` job now fails on any type error. Tests narrow optional lookups with a `require()` helper in `tests/conftest.py` or `assert ... is not None`, build OpenAI errors as real `APIStatusError`s instead of assigning `status_code`, and use the declared `Literal` types for tiers, statuses and config sources. One rule-scoped `# pyright: ignore` remains, on the test that deliberately writes to a frozen dataclass.
-
 - `policies/delegation.md` now says a notice to the owner's own allow-listed private Telegram chat is not an external message and needs no approval. Anything sent to anyone else still does.
 
 ### Removed
@@ -181,5 +183,6 @@ execution, scheduler daemon).
 5. Optionally store your key under `GEMINI_API_KEY` (the old
    `ANTIGRAVITY_API_KEY` is still read as a fallback).
 
-[Unreleased]: https://github.com/ngchanway/delegata/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/ngchanway/delegata/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/ngchanway/delegata/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/ngchanway/delegata/releases/tag/v0.1.0

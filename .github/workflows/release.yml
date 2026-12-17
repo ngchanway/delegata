@@ -1,0 +1,64 @@
+# Publish a GitHub Release when a v* tag is pushed.
+# Notes come from CHANGELOG.md via scripts/extract_release_notes.py.
+# Does not publish to PyPI (Delegata runs from a git checkout during 0.x).
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: uv sync --frozen --group dev
+
+      - name: Extract release notes
+        run: |
+          set -euo pipefail
+          uv run python scripts/extract_release_notes.py \
+            --tag "${GITHUB_REF_NAME}" \
+            --output "${RUNNER_TEMP}/release-notes.md"
+
+      - name: Verify package build
+        run: |
+          set -euo pipefail
+          uv build --out-dir "${RUNNER_TEMP}/delegata-build"
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          EXTRA=()
+          if [[ "${GITHUB_REF_NAME}" == *-* ]]; then
+            EXTRA+=(--prerelease)
+          fi
+          gh release create "${GITHUB_REF_NAME}" \
+            --title "${GITHUB_REF_NAME}" \
+            --notes-file "${RUNNER_TEMP}/release-notes.md" \
+            --verify-tag \
+            "${EXTRA[@]}"

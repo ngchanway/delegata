@@ -9,9 +9,19 @@
 - [ ] `uv run python -m pytest --cov=delegata --cov-report=term --cov-report=json`
 - [ ] `uv run python scripts/check_coverage.py`
 - [ ] `bash scripts/smoke.sh`
+- [ ] `uv run delegata eval run --suite regression --json eval-results.json`
 - [ ] `uv run delegata policy validate`
 - [ ] `uv run python scripts/check_agents_md.py`
 - [ ] `bash scripts/gitleaks.sh`
+- [ ] `uv run basedpyright`
+
+## Adversarial review checklist
+
+- [ ] **Fail-closed invariants:** Missing config, models, timeouts, or errors fail safely; nothing silently passes a gate.
+- [ ] **State & edge cases:** Races, locks, crash/cancel recovery, retries, and idempotency are considered where state changes.
+- [ ] **Confidentiality:** No secrets, personal/employer/client data, or unredacted sensitive logs in code, fixtures, or the PR.
+- [ ] **Test honesty:** Assertions cover real behaviour, not mocked-out shortcuts that would always pass.
+- [ ] **Scope:** No unrelated refactors or accidental public API / CLI changes.
 
 ## Definition of done
 
