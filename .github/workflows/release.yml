@@ -105,6 +105,8 @@ jobs:
   publish-pypi:
     name: publish-pypi
     needs: release
+    # Prerelease tags (vX.Y.Z-*) still get a GitHub Release; skip PyPI.
+    if: ${{ !contains(github.ref_name, '-') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: pypi

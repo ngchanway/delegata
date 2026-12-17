@@ -8,7 +8,9 @@ Pushing an annotated `v*` tag runs `.github/workflows/release.yml`, which:
 2. Extracts the matching `CHANGELOG.md` section.
 3. Builds sdist + wheel once (`uv build`), smoke-tests the wheel outside the checkout, and uploads those artefacts.
 4. Creates the GitHub Release (prerelease tags such as `v0.2.0-rc.1` are marked prerelease automatically).
-5. Publishes the same artefacts to PyPI via [Trusted Publishing](https://docs.pypi.org/trusted-publishers/) (OIDC; no stored PyPI token).
+5. Publishes the same artefacts to PyPI via [Trusted Publishing](https://docs.pypi.org/trusted-publishers/) (OIDC; no stored PyPI token), **except** for prerelease tags.
+
+Prerelease tags whose name contains `-` (for example `v0.3.0-rc.1`) still create a GitHub prerelease, but the `publish-pypi` job is skipped. Only final tags such as `v0.3.0` upload to PyPI.
 
 The first PyPI upload is expected with the `v0.3.0` tag (this packaging work lands before that version bump). Until a release is on PyPI, install from git: `uv tool install git+https://github.com/ngchanway/delegata.git`.
 

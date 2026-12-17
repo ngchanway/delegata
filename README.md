@@ -42,7 +42,7 @@ uv run delegata status
 uv run delegata run --dry-run
 ```
 
-Then run `uv run delegata doctor` (or `delegata doctor` if you installed with `uv tool install`). Before a key is set it reports one problem, "At least one engine configured"; that is expected, and the command exits with code 1.
+Then run `uv run delegata doctor` (or `delegata doctor` if you installed with `uv tool install`). Before a key is set it reports "At least one engine configured"; that is expected, and the command exits with code 1. On a fresh wheel install it also flags the example registry's `/path/to/delegata` placeholder until you edit `projects/registry.yaml` (a checkout `init` rewrites that path automatically).
 
 `delegata init` creates `~/.delegata` (including a starter `.env`), copies the example memory files and project registry, and — when you run from a source checkout — rewrites the example repo path to that checkout. To use another directory:
 

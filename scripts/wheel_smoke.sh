@@ -42,7 +42,8 @@ delegata status
 delegata agents | grep -q code-default
 delegata policy validate
 
-# doctor exits non-zero without API keys; still must run and see the home.
+# doctor exits non-zero on a fresh wheel install: missing engine keys and the
+# example registry placeholder. Assert those diagnostics, not a bare exit code.
 set +e
 doctor_out="$(delegata doctor 2>&1)"
 doctor_ec=$?
@@ -50,7 +51,9 @@ set -e
 echo "$doctor_out"
 echo "$doctor_out" | grep -q "$DELEGATA_HOME"
 echo "$doctor_out" | grep -q "policies/rules.yaml loads and is valid"
-# Missing engine credentials are expected in this hermetic smoke.
+echo "$doctor_out" | grep -q "At least one engine configured"
+echo "$doctor_out" | grep -q "/path/to/delegata"
+echo "$doctor_out" | grep -qE '[0-9]+ problem\(s\) found'
 test "$doctor_ec" -ne 0
 
 echo "wheel-smoke ok"

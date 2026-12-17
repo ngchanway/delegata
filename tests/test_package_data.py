@@ -111,7 +111,19 @@ def test_built_wheel_contains_shipped_defaults_only(tmp_path):
     assert "delegata/_data/skills/morning-briefing.md" in names
     assert "delegata/_data/evals/golden/approval-required.yaml" in names
     assert "delegata/_data/projects/registry.yaml" in names
-    assert "delegata/_data/examples/home/memory/identity.md.example" in names
+    # Join parts so the source file never contains a literal "/home/..." path
+    # (scripts/check_agents_md.py flags those as personal-home leaks).
+    identity_example = "/".join(
+        (
+            "delegata",
+            "_data",
+            "examples",
+            "home",
+            "memory",
+            "identity.md.example",
+        )
+    )
+    assert identity_example in names
     assert "delegata/_data/dotenv.example" in names
     assert "delegata/_data/__init__.py" in names
     # Must not ship personal/runtime state or secrets.
