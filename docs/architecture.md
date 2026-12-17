@@ -71,7 +71,7 @@ Credentials resolve keyring, then `$DELEGATA_HOME/.env`, then the shell environm
 - **ClaudeEngine** - Anthropic API + Bedrock
 - **GeminiEngine** - Google Gemini API (formerly AntigravityEngine)
 - **CodexEngine** - OpenAI API
-- **LocalAgentEngine** (`local.py`) - Tool-capable backend: launches a CLI agent (default `cursor-agent`) in the task repo under `policies/sandbox.yaml` constraints
+- **LocalAgentEngine** (`local.py`) - Tool-capable backend: launches a CLI agent (default `cursor-agent`) in the task repo under `policies/sandbox.yaml` constraints (allowlist/denylist always; optional `mode: os` OS wrapper)
 - **selector.py / models.py** - Smart engine + model selection by availability, complexity, cost
 - **constants.py** - Canonical engine names (`claude`, `gemini`, `codex`) and aliases
 
@@ -158,7 +158,26 @@ engine: claude | gemini | codex
 
 ### Policy Files
 - `policies/rules.yaml` — type inference, approval, status_after_success, auto_done, critic, optional `max_daily_cost_usd` (daemon UTC-day spend cap)
-- `policies/sandbox.yaml` — allowed runners, denied patterns, max runtime for local execution
+- `policies/sandbox.yaml` — allowed runners, denied patterns, max runtime, and optional `mode: os` OS-level confinement for local execution (see below)
+
+### Local runner sandbox (`policies/sandbox.yaml`)
+
+Always enforced (both modes): `allowed_runners` allowlist, regex `denied_patterns`, and `max_runtime_seconds`.
+
+Optional OS confinement via `mode`:
+
+| `mode` | Behaviour |
+|---|---|
+| `none` (default) | Allowlist/denylist only. Backwards compatible. |
+| `os` | Wrap the local runner in `sandbox-exec` (macOS) or `bwrap` (Linux). Writes only to the resolved task repo and a dedicated temp directory; network denied unless `allow_network: true`; environment scrubbed (no inherited API keys/tokens). |
+
+Fail-closed guarantees:
+
+- Unknown `mode`, broken/unreadable `sandbox.yaml` → block the run (never fall back to unconfined).
+- `mode: os` when the platform wrapper is missing or the OS is unsupported → block the run (never fall back to unconfined).
+- `delegata doctor` reports `sandbox.mode` and wrapper availability; `delegata policy validate` checks the file.
+
+Limitations: Seatbelt/`bwrap` confine the runner process tree, not cloud APIs the runner may call with its own credentials file on disk inside the allowed write roots. Prefer keeping secrets out of the task repo.
 - `policies/integrations.yaml` — adapter enablement (all disabled by default)
 - `projects/registry.yaml` — project name/alias → repo + default agent
 

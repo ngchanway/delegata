@@ -26,6 +26,12 @@ for the 0.x line. The version is the `version` field in `pyproject.toml`.
   `uv tool install delegata` works outside a git tree. CI gains a `wheel-smoke` job; release tags
   publish sdist + wheel to PyPI over OIDC (`environment: pypi`, no stored token). Version stays
   `0.2.0` in this change; first PyPI upload is expected with `v0.3.0`. See `RELEASING.md`.
+- Opt-in OS-level sandbox for local runners (`sandbox.mode: os` in `policies/sandbox.yaml`,
+  default `none`). On macOS wraps the runner in `sandbox-exec` (Seatbelt); on Linux in `bwrap`.
+  Writes are limited to the task repo and a dedicated temp directory, network is off unless
+  `allow_network: true`, and the subprocess environment is scrubbed of secrets. Invalid policy
+  or a missing wrapper fails closed (never unconfined). `delegata doctor` and
+  `delegata policy validate` report/check the setting. See `docs/architecture.md`. (Issue #35)
 
 ### Changed
 

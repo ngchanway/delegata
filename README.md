@@ -94,6 +94,8 @@ uv run delegata doctor
 
 Ops tasks, and any task whose text matches an external-action keyword or a sandbox denied pattern, stay blocked until you approve them. The daemon skips those tasks. Approve and reject decisions (CLI, Telegram, and the clone) are appended to `$DELEGATA_HOME/approvals.jsonl` for audit. See [docs/daemon.md](docs/daemon.md) for launchd and systemd.
 
+Local (`runtime: local`) runners always honour `allowed_runners` and `denied_patterns` in `policies/sandbox.yaml`. Set `mode: os` there for optional OS-level confinement (`sandbox-exec` on macOS, `bwrap` on Linux): writes only to the task repo and a temp dir, network off by default, scrubbed environment. Missing wrappers fail closed. Details: [docs/architecture.md](docs/architecture.md#local-runner-sandbox-policiessandboxyaml).
+
 ## Telegram (phone)
 
 Private long-polling bot for creating and managing tasks from text or English voice notes (local whisper.cpp). Setup and launchd: [docs/telegram.md](docs/telegram.md).
