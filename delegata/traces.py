@@ -18,6 +18,7 @@ FAILURE_CLASSES = (
     "quality_fail",
     "user_reject",
     "cost_overrun",
+    "critic_unavailable",
 )
 
 

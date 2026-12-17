@@ -40,9 +40,17 @@ def mock_engine(result):
 
 
 @pytest.mark.asyncio
-async def test_run_success_transitions_to_done_for_auto_knowledge(
-    tmp_paths, sample_agent
-):
+async def test_run_success_holds_review_when_layer_b_required(tmp_paths, sample_agent):
+    """With critic.mode unreviewed (default), knowledge+auto waits for Layer B."""
+    (tmp_paths / "policies" / "rules.yaml").write_text(
+        "type_inference:\n  code: [bug]\n  knowledge: [research]\n  ops: [email]\n"
+        "default_type: knowledge\napproval:\n  required_types: [ops]\n"
+        "  external_action_keywords: []\n"
+        "status_after_success:\n  done:\n    - type: knowledge\n      approval: auto\n"
+        "auto_done: []\n"
+        "critic:\n  mode: unreviewed\n  max_daily_usd: 0.50\n  timeout_seconds: 60\n",
+        encoding="utf-8",
+    )
     task_path = write_work_task(make_task(task_id="task-k"))
 
     with patch.object(
@@ -51,7 +59,33 @@ async def test_run_success_transitions_to_done_for_auto_knowledge(
         await run_mod.run_task("task-k")
 
     updated = read_task_file(task_path)
+    assert updated.frontmatter.status == "review"
+    assert updated.frontmatter.critic_verdict == "pending"
+    assert updated.frontmatter.last_run is not None
+    assert updated.frontmatter.last_error is None
+
+
+@pytest.mark.asyncio
+async def test_run_success_transitions_to_done_when_critic_off(tmp_paths, sample_agent):
+    (tmp_paths / "policies" / "rules.yaml").write_text(
+        "type_inference:\n  code: [bug]\n  knowledge: [research]\n  ops: [email]\n"
+        "default_type: knowledge\napproval:\n  required_types: [ops]\n"
+        "  external_action_keywords: []\n"
+        "status_after_success:\n  done:\n    - type: knowledge\n      approval: auto\n"
+        "auto_done: []\n"
+        'critic:\n  mode: "off"\n  max_daily_usd: 0.50\n  timeout_seconds: 60\n',
+        encoding="utf-8",
+    )
+    task_path = write_work_task(make_task(task_id="task-k-off"))
+
+    with patch.object(
+        run_mod, "get_engine", return_value=mock_engine(success_result())
+    ):
+        await run_mod.run_task("task-k-off")
+
+    updated = read_task_file(task_path)
     assert updated.frontmatter.status == "done"
+    assert updated.frontmatter.critic_verdict is None
     assert updated.frontmatter.last_run is not None
     assert updated.frontmatter.last_error is None
 

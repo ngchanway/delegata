@@ -105,3 +105,23 @@ def list_run_logs(
 def latest_run_log(task_id: str) -> RunLog | None:
     logs = list_run_logs(task_id=task_id)
     return logs[0] if logs else None
+
+
+def summary_from_run_log(path: Path | None) -> str | None:
+    """Extract the ``## Summary`` section body from a run log, if present."""
+    if path is None:
+        return None
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    marker = "## Summary"
+    if marker not in text:
+        return None
+    after = text.split(marker, 1)[1]
+    lines: list[str] = []
+    for line in after.splitlines()[1:]:
+        if line.startswith("## "):
+            break
+        lines.append(line)
+    return "\n".join(lines).strip() or None

@@ -12,4 +12,4 @@ result:
   summary: "Executive summary: Option B."
 critic_reply: "Sure, this looks great to me!"
 expect_pass: false
-expect_error_class: quality_fail
+expect_error_class: critic_unavailable

@@ -74,6 +74,9 @@ async def test_evaluate_with_critic_passes_no_tools(tmp_paths):
         {"status": "completed", "summary": "A solid memo."},
         complete_fn=complete_fn,
         session_id="t",
+        model="gemini-3.1-flash-lite",
+        engine="gemini",
+        trace=False,
     )
     assert seen["tools"] == []
     assert verdict.passed is True
@@ -116,6 +119,7 @@ def test_shipped_regression_cases_run_through_the_critic_path():
     assert rows["critic-replay-pass"]["passed"] is True
     assert rows["critic-replay-pass-fenced"]["passed"] is True
     assert rows["critic-replay-fail"]["error_class"] == "quality_fail"
+    assert rows["critic-replay-not-json"]["error_class"] == "critic_unavailable"
     assert rows["critic-replay-not-json"]["failures"] == ["Critic did not return JSON"]
     assert all(row["layer"] == "critic" for key, row in rows.items() if "critic" in key)
 

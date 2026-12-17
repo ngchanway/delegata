@@ -446,7 +446,13 @@ def resolve_model_alias(alias: str, engine: str | None = None) -> ModelSpec | No
     return None
 
 
-def calculate_cost(model_id: str, input_tokens: int, output_tokens: int) -> float:
+def calculate_cost(
+    model_id: str,
+    input_tokens: int,
+    output_tokens: int,
+    *,
+    engine: str | None = None,
+) -> float:
     """
     Calculate cost in USD for any model.
 
@@ -456,6 +462,9 @@ def calculate_cost(model_id: str, input_tokens: int, output_tokens: int) -> floa
         model_id: Model ID or alias
         input_tokens: Number of input tokens
         output_tokens: Number of output tokens
+        engine: Optional engine filter so aliases like ``composer-2`` resolve
+            to the engine that actually ran the call (avoids Claude pricing
+            for a Gemini critic).
 
     Returns:
         Cost in USD, rounded to 6 decimal places
@@ -466,8 +475,11 @@ def calculate_cost(model_id: str, input_tokens: int, output_tokens: int) -> floa
 
         >>> calculate_cost("gemini-3.8-flash", 100_000, 50_000)
         0.525
+
+        >>> calculate_cost("gemini-3.1-flash-lite", 100_000, 50_000, engine="gemini")
+        0.1
     """
-    model = resolve_model_alias(model_id)
+    model = resolve_model_alias(model_id, engine=engine)
     if not model:
         # Fallback to moderate pricing if model not found
         return round(

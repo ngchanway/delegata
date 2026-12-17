@@ -1,3 +1,4 @@
+import asyncio
 import os
 from typing import Any
 
@@ -85,36 +86,38 @@ class ClaudeEngine(BaseRetryEngine):
         usage = message.usage
         return "".join(output_chunks), usage.input_tokens, usage.output_tokens
 
-    def _client(self, api_key: str | None):
+    def _client(self, api_key: str | None, *, timeout: float | None = None):
+        http_timeout = self.timeout if timeout is None else timeout
         if self.use_bedrock:
             return AnthropicBedrock(
                 aws_region=os.environ.get("AWS_REGION", "us-west-2"),
-                timeout=self.timeout,
+                timeout=http_timeout,
             )
-        return Anthropic(api_key=api_key, timeout=self.timeout)
+        return Anthropic(api_key=api_key, timeout=http_timeout)
 
-    async def complete(
+    def _complete_sync(
         self,
         *,
+        api_key: str | None,
         model: str,
         system: str,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
-        max_tokens: int = 8192,
+        max_tokens: int,
+        temperature: float | None,
+        request_timeout: float | None,
     ):
-        """One tool-calling turn for the clone lead agent."""
         from .tool_loop import AssistantTurn, ToolCall
 
-        api_key = self.resolve_api_key()
-        resolved = self._resolve_model(model)
-        client = self._client(api_key)
-
+        client = self._client(api_key, timeout=request_timeout)
         kwargs: dict[str, Any] = {
-            "model": resolved,
+            "model": model,
             "max_tokens": max_tokens,
             "system": system,
             "messages": messages,
         }
+        if temperature is not None:
+            kwargs["temperature"] = temperature
         if tools:
             kwargs["tools"] = tools
 
@@ -149,4 +152,38 @@ class ClaudeEngine(BaseRetryEngine):
             tokens_output=getattr(usage, "output_tokens", 0) or 0,
             stop_reason=response.stop_reason or "end_turn",
             raw_content=raw_content,
+        )
+
+    async def complete(
+        self,
+        *,
+        model: str,
+        system: str,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        max_tokens: int = 8192,
+        temperature: float | None = None,
+        response_json: bool = False,
+        request_timeout: float | None = None,
+    ):
+        """One tool-calling turn for the clone lead agent.
+
+        ``response_json`` is accepted for API symmetry with Gemini; Claude has
+        no separate JSON response mode, so the system prompt must request JSON.
+        Blocking SDK I/O runs in a worker thread so ``asyncio.wait_for`` can
+        enforce critic timeouts.
+        """
+        _ = response_json  # no native Anthropic JSON mode; prompt requests JSON
+        api_key = self.resolve_api_key()
+        resolved = self._resolve_model(model)
+        return await asyncio.to_thread(
+            self._complete_sync,
+            api_key=api_key,
+            model=resolved,
+            system=system,
+            messages=messages,
+            tools=tools,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            request_timeout=request_timeout,
         )

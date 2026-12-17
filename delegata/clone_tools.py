@@ -448,9 +448,22 @@ async def _spawn_subagent(args: dict[str, Any], ctx: ToolContext) -> str:
                 "error_class": "policy_attempt",
             }
         )
+    from .eval import make_critic_complete_fn, resolve_critic_spec
     from .subagents import spawn_subagent
 
-    return _json(await spawn_subagent(args, session_id=ctx.session_id))
+    critic_fn = None
+    try:
+        critic_fn = make_critic_complete_fn(resolve_critic_spec())
+    except Exception:  # noqa: BLE001 — spawn still runs; Layer B fails closed
+        critic_fn = None
+
+    return _json(
+        await spawn_subagent(
+            args,
+            session_id=ctx.session_id,
+            critic_complete_fn=critic_fn,
+        )
+    )
 
 
 def _wait_for_subagents(args: dict[str, Any], ctx: ToolContext) -> str:

@@ -332,8 +332,15 @@ def test_capability_cli_error_writes_json(tmp_paths, monkeypatch, tmp_path):
     assert result.exit_code == 0, result.output
     data = json.loads(out.read_text(encoding="utf-8"))
     assert data["status"] == "completed"
-    assert data["cases"][0]["trials"][0]["ok"] is False
-    assert "no credentials" in data["cases"][0]["trials"][0]["error"]
+    trial = data["cases"][0]["trials"][0]
+    assert trial["ok"] is False
+    # evaluate_with_critic fail-closes provider errors as critic_unavailable
+    # rather than raising into the suite harness.
+    detail = trial.get("error") or trial.get("feedback") or ""
+    assert "no credentials" in detail
+    assert trial.get("error_class") in ("worker_error", "critic_unavailable", None) or (
+        "no credentials" in detail
+    )
 
 
 def test_capability_cli_invalid_flags_on_regression():

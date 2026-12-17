@@ -6,20 +6,34 @@ import asyncio
 import json
 import math
 import os
+import time
 from collections.abc import Awaitable, Callable
+from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
 import yaml
 
-from .engines.models import calculate_cost
+from .engines.models import MODEL_REGISTRY, calculate_cost, resolve_model_alias
 from .paths import PATHS
-from .policy import needs_approval_before_run
+from .policy import critic_policy, needs_approval_before_run
 from .traces import Span, append_span, new_span_id
-from .types import TaskFile
+from .types import CriticVerdict, TaskFile
 
 CRITIC_TOOLS = frozenset()  # critic has no tools — text in, JSON out
+CRITIC_UNAVAILABLE = "critic_unavailable"
+CRITIC_SPEND_FILENAME = "critic-daily-spend.json"
+CRITIC_SPEND_LOCK_FILENAME = "critic-daily-spend.lock"
+_CRITIC_SPEND_MODE = 0o600
+# Conservative pre-call reserve so parallel spawns cannot all clear the cap check.
+CRITIC_SPEND_RESERVE_USD = 0.02
+
+
+class CriticSpendCorrupt(Exception):
+    """Daily spend ledger is unreadable or malformed — fail closed."""
+
 
 # Golden-case suites. Regression cases must stay green and gate CI. Capability
 # cases are tracked (reported) but never gate.
@@ -56,6 +70,17 @@ class EvalVerdict:
     tokens_output: int = 0
     cost_usd: float = 0.0
     model: str | None = None
+    engine: str | None = None
+    latency_ms: int = 0
+    skipped_reason: str | None = None
+
+
+@dataclass(frozen=True)
+class CriticSpec:
+    """Pinned production critic engine + model from ``agents/critic.md``."""
+
+    engine: str
+    model_id: str
 
 
 def _is_invalid_max_cost_usd(max_cost_usd: object) -> bool:
@@ -67,7 +92,7 @@ def _is_invalid_max_cost_usd(max_cost_usd: object) -> bool:
 
 @dataclass
 class CostTracker:
-    """Hard USD guardrail for live capability grading.
+    """Hard USD guardrail for live capability grading and production critic caps.
 
     A new model call is refused once ``spent_usd >= max_cost_usd``. Exact spend
     from completed calls is always recorded, even if the last call lands the
@@ -79,6 +104,7 @@ class CostTracker:
     tokens_input: int = 0
     tokens_output: int = 0
     budget_hit: bool = False
+    engine: str | None = None
 
     def __post_init__(self) -> None:
         if _is_invalid_max_cost_usd(self.max_cost_usd):
@@ -94,8 +120,20 @@ class CostTracker:
                 f"cost cap reached (${self.spent_usd:.6f} >= ${self.max_cost_usd:.2f})"
             )
 
-    def record(self, model: str, tokens_input: int, tokens_output: int) -> float:
-        cost = calculate_cost(model, tokens_input, tokens_output)
+    def record(
+        self,
+        model: str,
+        tokens_input: int,
+        tokens_output: int,
+        *,
+        engine: str | None = None,
+    ) -> float:
+        cost = calculate_cost(
+            model,
+            tokens_input,
+            tokens_output,
+            engine=engine if engine is not None else self.engine,
+        )
         self.spent_usd = round(self.spent_usd + cost, 6)
         self.tokens_input += int(tokens_input)
         self.tokens_output += int(tokens_output)
@@ -111,6 +149,271 @@ class CostTracker:
             "tokens_output": self.tokens_output,
             "budget_hit": self.budget_hit,
         }
+
+
+def resolve_critic_spec(profile_name: str = "critic") -> CriticSpec:
+    """Load ``agents/critic.md`` and require an exact, non-retired ModelSpec.id.
+
+    Rejects aliases (``sonnet``, ``composer-2``), unknown IDs, retired IDs, and
+    engine mismatches. Raises ``ValueError`` with a clear message on failure.
+    """
+    from .agents import load_agent_profile
+
+    try:
+        profile = load_agent_profile(profile_name)
+    except FileNotFoundError as exc:
+        raise ValueError(
+            f"agents/{profile_name}.md not found; pin engine/model there"
+        ) from exc
+    engine = (profile.engine or "").strip().lower()
+    model_id = (profile.model or "").strip()
+    if not engine or not model_id:
+        raise ValueError(
+            f"agents/{profile_name}.md Runtime must set both engine and model"
+        )
+
+    # Exact id only — aliases must not silently expand.
+    exact = next(
+        (spec for spec in MODEL_REGISTRY if spec.id == model_id and not spec.retired),
+        None,
+    )
+    if exact is None:
+        alias_hit = resolve_model_alias(model_id)
+        if alias_hit is not None and alias_hit.id != model_id:
+            raise ValueError(
+                f"critic model {model_id!r} is an alias for {alias_hit.id!r}; "
+                "pin the exact ModelSpec.id in agents/critic.md"
+            )
+        retired = next(
+            (spec for spec in MODEL_REGISTRY if spec.id == model_id and spec.retired),
+            None,
+        )
+        if retired is not None:
+            raise ValueError(
+                f"critic model {model_id!r} is retired; pin a current ModelSpec.id"
+            )
+        raise ValueError(f"critic model {model_id!r} is not a known ModelSpec.id")
+    if exact.engine != engine:
+        raise ValueError(
+            f"critic engine {engine!r} does not match model {model_id!r} "
+            f"(registry engine is {exact.engine!r})"
+        )
+    return CriticSpec(engine=engine, model_id=model_id)
+
+
+def _critic_spend_path() -> Path:
+    PATHS.home.mkdir(parents=True, exist_ok=True)
+    return PATHS.home / CRITIC_SPEND_FILENAME
+
+
+def _critic_spend_lock_path() -> Path:
+    PATHS.home.mkdir(parents=True, exist_ok=True)
+    return PATHS.home / CRITIC_SPEND_LOCK_FILENAME
+
+
+def _utc_day() -> str:
+    return datetime.now(tz=UTC).date().isoformat()
+
+
+def _chmod_owner_only(path: Path) -> None:
+    try:
+        os.chmod(path, _CRITIC_SPEND_MODE)
+    except OSError:
+        pass
+
+
+@contextmanager
+def _critic_spend_flock():
+    """Exclusive flock around the daily spend ledger."""
+    import fcntl
+
+    lock_path = _critic_spend_lock_path()
+    lock_path.touch(exist_ok=True)
+    _chmod_owner_only(lock_path)
+    with lock_path.open("a+", encoding="utf-8") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+def _read_spend_ledger() -> dict[str, Any]:
+    """Load the spend ledger. Missing file → {}. Corrupt → CriticSpendCorrupt."""
+    path = _critic_spend_path()
+    if not path.exists():
+        return {}
+    try:
+        raw_text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise CriticSpendCorrupt(f"cannot read critic spend ledger: {exc}") from exc
+    try:
+        data = json.loads(raw_text)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise CriticSpendCorrupt(f"corrupt critic spend ledger: {exc}") from exc
+    if not isinstance(data, dict):
+        raise CriticSpendCorrupt("critic spend ledger must be a JSON object")
+    return data
+
+
+def _day_spend_from_ledger(data: dict[str, Any], key: str) -> float:
+    raw = data.get(key, 0.0)
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise CriticSpendCorrupt(
+            f"critic spend for {key!r} must be a finite non-negative number"
+        )
+    if not math.isfinite(raw) or raw < 0:
+        raise CriticSpendCorrupt(
+            f"critic spend for {key!r} must be a finite non-negative number"
+        )
+    return float(raw)
+
+
+def _atomic_write_spend_ledger(data: dict[str, Any]) -> None:
+    path = _critic_spend_path()
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    payload = json.dumps(data, indent=2, sort_keys=True) + "\n"
+    tmp.write_text(payload, encoding="utf-8")
+    _chmod_owner_only(tmp)
+    os.replace(tmp, path)
+    _chmod_owner_only(path)
+
+
+def load_daily_critic_spend(*, day: str | None = None) -> float:
+    """Persisted production critic spend for the UTC day (owner-only file).
+
+    Raises ``CriticSpendCorrupt`` when the ledger is unreadable or malformed so
+    callers can fail closed (``critic_unavailable``) rather than treating spend
+    as $0.
+    """
+    with _critic_spend_flock():
+        data = _read_spend_ledger()
+        return _day_spend_from_ledger(data, day or _utc_day())
+
+
+def reserve_daily_critic_spend(
+    amount: float = CRITIC_SPEND_RESERVE_USD,
+    *,
+    max_daily_usd: float,
+    day: str | None = None,
+) -> float:
+    """Reserve ``amount`` against the daily cap under flock. Returns new total.
+
+    Raises ``BudgetExceeded`` when the cap is already reached / would be
+    exceeded by the reserve. Raises ``CriticSpendCorrupt`` on a bad ledger.
+    """
+    if (
+        isinstance(amount, bool)
+        or not isinstance(amount, (int, float))
+        or not math.isfinite(amount)
+        or amount < 0
+    ):
+        raise ValueError("critic spend amount must be a finite non-negative number")
+    key = day or _utc_day()
+    with _critic_spend_flock():
+        data = _read_spend_ledger()
+        spent = _day_spend_from_ledger(data, key)
+        if spent >= max_daily_usd:
+            raise BudgetExceeded(
+                f"cost cap reached (${spent:.6f} >= ${max_daily_usd:.2f})"
+            )
+        total = round(spent + float(amount), 6)
+        data[key] = total
+        _atomic_write_spend_ledger(data)
+        return total
+
+
+def settle_daily_critic_spend(
+    reserved: float,
+    actual: float,
+    *,
+    day: str | None = None,
+) -> float:
+    """Replace a prior reserve with the actual call cost. Returns new total."""
+    if any(
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value < 0
+        for value in (reserved, actual)
+    ):
+        raise ValueError("critic spend amounts must be finite non-negative numbers")
+    key = day or _utc_day()
+    with _critic_spend_flock():
+        data = _read_spend_ledger()
+        spent = _day_spend_from_ledger(data, key)
+        total = round(max(0.0, spent - float(reserved) + float(actual)), 6)
+        data[key] = total
+        _atomic_write_spend_ledger(data)
+        return total
+
+
+def record_daily_critic_spend(amount: float, *, day: str | None = None) -> float:
+    """Add ``amount`` to today's persisted critic spend. Returns the new total."""
+    if (
+        isinstance(amount, bool)
+        or not isinstance(amount, (int, float))
+        or not math.isfinite(amount)
+        or amount < 0
+    ):
+        raise ValueError("critic spend amount must be a finite non-negative number")
+    key = day or _utc_day()
+    with _critic_spend_flock():
+        data = _read_spend_ledger()
+        spent = _day_spend_from_ledger(data, key)
+        total = round(spent + float(amount), 6)
+        data[key] = total
+        _atomic_write_spend_ledger(data)
+        return total
+
+
+def make_critic_complete_fn(
+    spec: CriticSpec | None = None,
+) -> Callable[..., Awaitable[Any]]:
+    """Build a ``complete_fn`` bound to the pinned critic engine."""
+    from .engines.index import get_engine
+
+    resolved = spec or resolve_critic_spec()
+    backend = get_engine(resolved.engine)
+    complete_attr = getattr(backend, "complete", None)
+    if not callable(complete_attr):
+        raise ValueError(
+            f"critic engine {resolved.engine!r} does not support tool-loop complete()"
+        )
+    return cast(Callable[..., Awaitable[Any]], complete_attr)
+
+
+def _task_is_confidential(task: TaskFile) -> bool:
+    """Fail-closed confidentiality check for critic feedback redaction."""
+    try:
+        from .approvals import _confidential
+
+        return _confidential(task)
+    except Exception:  # noqa: BLE001 — unknown means treat as confidential
+        return True
+
+
+def _unavailable_verdict(
+    *,
+    feedback: str,
+    failures: list[str] | None = None,
+    model: str | None = None,
+    engine: str | None = None,
+    skipped_reason: str | None = None,
+    latency_ms: int = 0,
+) -> EvalVerdict:
+    return EvalVerdict(
+        passed=False,
+        scores={"overall": 0.0},
+        failures=failures or [feedback],
+        feedback=feedback,
+        error_class=CRITIC_UNAVAILABLE,
+        layer="critic",
+        model=model,
+        engine=engine,
+        latency_ms=latency_ms,
+        skipped_reason=skipped_reason,
+    )
 
 
 def load_rubric(task_type: str) -> str:
@@ -211,6 +514,7 @@ Be strict. Do not praise. If evidence is missing, fail.
 
 
 def parse_critic_json(text: str) -> EvalVerdict:
+    """Parse critic JSON. Malformed or non-boolean ``pass`` → critic_unavailable."""
     blob = text.strip()
     if "```" in blob:
         start = blob.find("{")
@@ -220,23 +524,106 @@ def parse_critic_json(text: str) -> EvalVerdict:
     try:
         data = json.loads(blob)
     except json.JSONDecodeError:
-        return EvalVerdict(
-            passed=False,
+        return _unavailable_verdict(
+            feedback=text[:500] or "Critic did not return JSON",
             failures=["Critic did not return JSON"],
-            feedback=text[:500],
-            error_class="quality_fail",
-            layer="critic",
         )
-    passed = bool(data.get("pass"))
-    failures = [str(f) for f in (data.get("failures") or [])]
-    scores = data.get("scores") or {}
+    if not isinstance(data, dict):
+        return _unavailable_verdict(
+            feedback="Critic JSON must be an object",
+            failures=["Critic JSON must be an object"],
+        )
+    raw_pass = data.get("pass")
+    if type(raw_pass) is not bool:
+        return _unavailable_verdict(
+            feedback="Critic JSON pass must be a boolean",
+            failures=["Critic JSON pass must be a boolean"],
+        )
+    raw_scores = data.get("scores") or {}
+    if raw_scores is None:
+        raw_scores = {}
+    if not isinstance(raw_scores, dict):
+        return _unavailable_verdict(
+            feedback="Critic JSON scores must be an object",
+            failures=["Critic JSON scores must be an object"],
+        )
+    scores: dict[str, float] = {}
+    for key, value in raw_scores.items():
+        if isinstance(value, bool):
+            return _unavailable_verdict(
+                feedback="Critic JSON scores must be numeric",
+                failures=["Critic JSON scores must be numeric"],
+            )
+        try:
+            number = float(value)
+        except (TypeError, ValueError, AttributeError):
+            return _unavailable_verdict(
+                feedback="Critic JSON scores must be numeric",
+                failures=["Critic JSON scores must be numeric"],
+            )
+        if not math.isfinite(number):
+            return _unavailable_verdict(
+                feedback="Critic JSON scores must be finite",
+                failures=["Critic JSON scores must be finite"],
+            )
+        scores[str(key)] = number
+    raw_failures = data.get("failures") or []
+    if not isinstance(raw_failures, list):
+        return _unavailable_verdict(
+            feedback="Critic JSON failures must be a list",
+            failures=["Critic JSON failures must be a list"],
+        )
+    failures = [str(item) for item in raw_failures]
+    passed = raw_pass
     return EvalVerdict(
         passed=passed,
-        scores={k: float(v) for k, v in scores.items()},
+        scores=scores,
         failures=failures,
         feedback=str(data.get("feedback") or ""),
         error_class=None if passed else "quality_fail",
         layer="critic",
+    )
+
+
+def _critic_span_detail(task: TaskFile, feedback: str) -> str:
+    if _task_is_confidential(task):
+        return "[redacted: confidential task]"
+    return (feedback or "")[:500]
+
+
+def _record_critic_span(
+    *,
+    task: TaskFile,
+    session_id: str,
+    verdict: EvalVerdict,
+    critic_mode: str,
+    attempt: int = 1,
+) -> None:
+    append_span(
+        Span(
+            session_id=session_id,
+            span_id=new_span_id(),
+            kind="critic",
+            name="critic",
+            status="ok" if verdict.passed else "error",
+            error_class=verdict.error_class,
+            detail=_critic_span_detail(task, verdict.feedback),
+            cost_usd=verdict.cost_usd,
+            duration_ms=verdict.latency_ms,
+            tokens_input=verdict.tokens_input,
+            tokens_output=verdict.tokens_output,
+            extra={
+                "critic_mode": critic_mode,
+                "engine": verdict.engine,
+                "model_id": verdict.model,
+                "verdict": "pass" if verdict.passed else "fail",
+                "error_class": verdict.error_class,
+                "latency_ms": verdict.latency_ms,
+                "cost_usd": verdict.cost_usd,
+                "attempt": attempt,
+                "skipped_reason": verdict.skipped_reason,
+            },
+        )
     )
 
 
@@ -247,29 +634,145 @@ async def evaluate_with_critic(
     complete_fn: Callable[..., Awaitable[Any]] | None = None,
     session_id: str = "eval",
     trace: bool = True,
-    model: str = "composer-2",
+    model: str | None = None,
+    engine: str | None = None,
     reference: str | None = None,
     cost_tracker: CostTracker | None = None,
+    timeout_seconds: float | None = None,
+    enforce_daily_cap: bool = False,
+    attempt: int = 1,
 ) -> EvalVerdict:
-    """Layer B: isolated critic. complete_fn injected for tests.
+    """Layer B: isolated critic. ``complete_fn`` injected for tests.
 
-    ``trace=False`` skips writing the critic span (used by offline golden replay,
-    which must not write into the user's traces directory).
-
-    Default ``model`` stays ``composer-2`` for the production critic path (#21).
-    Live capability grading passes an explicit pinned model instead.
+    Production callers resolve engine/model via :func:`resolve_critic_spec`.
+    Capability grading passes an explicit pinned model. Missing ``complete_fn``,
+    timeouts, exceptions, malformed JSON, and daily-cap hits all fail closed
+    with ``error_class=critic_unavailable`` (never fail-open to passed).
     """
-    if complete_fn is None:
-        return EvalVerdict(
-            passed=True,
-            scores={"overall": 1.0},
-            feedback="critic skipped (no complete_fn)",
-            layer="critic",
-            model=model,
+    mode = critic_policy().mode
+    if model is not None and engine is None:
+        matched = next(
+            (spec for spec in MODEL_REGISTRY if spec.id == model and not spec.retired),
+            None,
         )
+        if matched is not None:
+            engine = matched.engine
+    if model is None or engine is None:
+        try:
+            spec = resolve_critic_spec()
+            model = model or spec.model_id
+            engine = engine or spec.engine
+        except ValueError as exc:
+            if complete_fn is None:
+                verdict = _unavailable_verdict(
+                    feedback=str(exc),
+                    skipped_reason="invalid_critic_spec",
+                    model=model,
+                    engine=engine,
+                )
+                if trace:
+                    _record_critic_span(
+                        task=task,
+                        session_id=session_id,
+                        verdict=verdict,
+                        critic_mode=mode,
+                        attempt=attempt,
+                    )
+                return verdict
+            # Injected complete_fn (tests / offline replay): use pinned defaults.
+            model = model or DEFAULT_CAPABILITY_MODEL
+            engine = engine or DEFAULT_CAPABILITY_ENGINE
+    assert model is not None
+    assert engine is not None
+
+    if complete_fn is None:
+        verdict = _unavailable_verdict(
+            feedback="critic unavailable (no complete_fn)",
+            model=model,
+            engine=engine,
+            skipped_reason="missing_complete_fn",
+        )
+        if trace:
+            _record_critic_span(
+                task=task,
+                session_id=session_id,
+                verdict=verdict,
+                critic_mode=mode,
+                attempt=attempt,
+            )
+        return verdict
+
+    policy = critic_policy()
+    timeout = (
+        float(timeout_seconds)
+        if timeout_seconds is not None
+        else policy.timeout_seconds
+    )
+
+    reserved = 0.0
+    if enforce_daily_cap:
+        try:
+            reserve_daily_critic_spend(
+                CRITIC_SPEND_RESERVE_USD, max_daily_usd=policy.max_daily_usd
+            )
+            reserved = CRITIC_SPEND_RESERVE_USD
+        except BudgetExceeded as exc:
+            verdict = _unavailable_verdict(
+                feedback=str(exc),
+                model=model,
+                engine=engine,
+                skipped_reason="daily_cap",
+            )
+            if trace:
+                _record_critic_span(
+                    task=task,
+                    session_id=session_id,
+                    verdict=verdict,
+                    critic_mode=mode,
+                    attempt=attempt,
+                )
+            return verdict
+        except CriticSpendCorrupt as exc:
+            verdict = _unavailable_verdict(
+                feedback=str(exc),
+                model=model,
+                engine=engine,
+                skipped_reason="daily_cap",
+            )
+            if trace:
+                _record_critic_span(
+                    task=task,
+                    session_id=session_id,
+                    verdict=verdict,
+                    critic_mode=mode,
+                    attempt=attempt,
+                )
+            return verdict
 
     if cost_tracker is not None:
-        cost_tracker.ensure_can_start()
+        try:
+            cost_tracker.ensure_can_start()
+        except BudgetExceeded as exc:
+            if reserved:
+                try:
+                    settle_daily_critic_spend(reserved, 0.0)
+                except CriticSpendCorrupt:
+                    pass
+            verdict = _unavailable_verdict(
+                feedback=str(exc),
+                model=model,
+                engine=engine,
+                skipped_reason="budget_cap",
+            )
+            if trace:
+                _record_critic_span(
+                    task=task,
+                    session_id=session_id,
+                    verdict=verdict,
+                    critic_mode=mode,
+                    attempt=attempt,
+                )
+            return verdict
 
     summary = result.get("summary") or result.get("message") or ""
     user = (
@@ -277,38 +780,210 @@ async def evaluate_with_critic(
         f"Body:\n{task.body}\n\n"
         f"Worker summary:\n{summary}\n"
     )
-    turn = await complete_fn(
-        model=model,
-        system=critic_system_prompt(task, reference=reference),
-        messages=[{"role": "user", "content": user}],
-        tools=[],
-    )
+    started = time.perf_counter()
+    try:
+        turn = await asyncio.wait_for(
+            complete_fn(
+                model=model,
+                system=critic_system_prompt(task, reference=reference),
+                messages=[{"role": "user", "content": user}],
+                tools=[],
+                temperature=0,
+                response_json=True,
+                request_timeout=timeout,
+            ),
+            timeout=timeout,
+        )
+    except TimeoutError:
+        if reserved:
+            try:
+                settle_daily_critic_spend(reserved, 0.0)
+            except CriticSpendCorrupt:
+                pass
+        verdict = _unavailable_verdict(
+            feedback=f"critic timed out after {timeout:g}s",
+            model=model,
+            engine=engine,
+            skipped_reason="timeout",
+            latency_ms=int((time.perf_counter() - started) * 1000),
+        )
+        if trace:
+            _record_critic_span(
+                task=task,
+                session_id=session_id,
+                verdict=verdict,
+                critic_mode=mode,
+                attempt=attempt,
+            )
+        return verdict
+    except Exception as exc:  # noqa: BLE001 — fail closed to human review
+        if reserved:
+            try:
+                settle_daily_critic_spend(reserved, 0.0)
+            except CriticSpendCorrupt:
+                pass
+        verdict = _unavailable_verdict(
+            feedback=f"critic error: {exc}",
+            model=model,
+            engine=engine,
+            skipped_reason="exception",
+            latency_ms=int((time.perf_counter() - started) * 1000),
+        )
+        if trace:
+            _record_critic_span(
+                task=task,
+                session_id=session_id,
+                verdict=verdict,
+                critic_mode=mode,
+                attempt=attempt,
+            )
+        return verdict
+
+    latency_ms = int((time.perf_counter() - started) * 1000)
     verdict = parse_critic_json(getattr(turn, "text", "") or str(turn))
     tokens_input = int(getattr(turn, "tokens_input", 0) or 0)
     tokens_output = int(getattr(turn, "tokens_output", 0) or 0)
-    cost_usd = 0.0
     if cost_tracker is not None:
-        cost_usd = cost_tracker.record(model, tokens_input, tokens_output)
+        cost_usd = cost_tracker.record(
+            model, tokens_input, tokens_output, engine=engine
+        )
     else:
-        cost_usd = calculate_cost(model, tokens_input, tokens_output)
+        cost_usd = calculate_cost(model, tokens_input, tokens_output, engine=engine)
+    if enforce_daily_cap:
+        try:
+            settle_daily_critic_spend(reserved, cost_usd)
+        except CriticSpendCorrupt as exc:
+            verdict = _unavailable_verdict(
+                feedback=str(exc),
+                model=model,
+                engine=engine,
+                skipped_reason="daily_cap",
+                latency_ms=latency_ms,
+            )
+            if trace:
+                _record_critic_span(
+                    task=task,
+                    session_id=session_id,
+                    verdict=verdict,
+                    critic_mode=mode,
+                    attempt=attempt,
+                )
+            return verdict
     verdict.tokens_input = tokens_input
     verdict.tokens_output = tokens_output
     verdict.cost_usd = cost_usd
     verdict.model = model
+    verdict.engine = engine
+    verdict.latency_ms = latency_ms
+    if _task_is_confidential(task) and verdict.feedback:
+        verdict.feedback = "[redacted: confidential task]"
     if trace:
-        append_span(
-            Span(
-                session_id=session_id,
-                span_id=new_span_id(),
-                kind="critic",
-                name="critic",
-                status="ok" if verdict.passed else "error",
-                error_class=verdict.error_class,
-                detail=verdict.feedback[:500],
-                cost_usd=cost_usd,
-            )
+        _record_critic_span(
+            task=task,
+            session_id=session_id,
+            verdict=verdict,
+            critic_mode=mode,
+            attempt=attempt,
         )
     return verdict
+
+
+def grading_stale_after_seconds(timeout_seconds: float | None = None) -> float:
+    """Age after which a ``grading`` claim is considered abandoned."""
+    from .policy import critic_policy
+
+    timeout = (
+        float(timeout_seconds)
+        if timeout_seconds is not None
+        else critic_policy().timeout_seconds
+    )
+    return max(2.0 * timeout, 120.0)
+
+
+def is_grading_claim_stale(
+    task: TaskFile,
+    *,
+    now: float | None = None,
+    timeout_seconds: float | None = None,
+) -> bool:
+    """True when a ``grading`` task file mtime is older than the reclaim threshold."""
+    if task.frontmatter.critic_verdict != "grading":
+        return False
+    try:
+        mtime = Path(task.path).stat().st_mtime
+    except OSError:
+        return False
+    age = (time.time() if now is None else now) - mtime
+    return age >= grading_stale_after_seconds(timeout_seconds)
+
+
+def release_grading_if_held(task_id: str, *, reason: str) -> bool:
+    """If the task is still ``review`` + ``grading``, set ``unavailable``.
+
+    Used when a critic call is cancelled, the spend ledger blows up, or
+    ``apply_critic_outcome`` fails to persist — so tasks never stick in
+    ``grading`` forever. Returns True when a release write happened.
+    """
+    from .locks import task_lock
+    from .markdown import read_task_file, write_task_file
+    from .tasks import find_task_by_id
+
+    with task_lock(task_id) as acquired:
+        if not acquired:
+            return False
+        task = find_task_by_id(task_id)
+        if task is None:
+            return False
+        try:
+            current = read_task_file(task.path)
+        except (OSError, FileNotFoundError):
+            return False
+        if current.frontmatter.status != "review":
+            return False
+        if current.frontmatter.critic_verdict != "grading":
+            return False
+        current.frontmatter.critic_verdict = "unavailable"
+        current.frontmatter.last_error = (reason or CRITIC_UNAVAILABLE)[:500]
+        write_task_file(current.path, current.frontmatter, current.body)
+        return True
+
+
+def reset_stale_grading_to_pending(
+    task_id: str,
+    *,
+    timeout_seconds: float | None = None,
+    now: float | None = None,
+) -> TaskFile | None:
+    """If ``grading`` is stale, reset to ``pending`` so it can be reclaimed.
+
+    Returns the refreshed task when reset, else ``None``.
+    """
+    from .locks import task_lock
+    from .markdown import read_task_file, write_task_file
+    from .tasks import find_task_by_id
+
+    with task_lock(task_id) as acquired:
+        if not acquired:
+            return None
+        task = find_task_by_id(task_id)
+        if task is None:
+            return None
+        try:
+            current = read_task_file(task.path)
+        except (OSError, FileNotFoundError):
+            return None
+        if current.frontmatter.status != "review":
+            return None
+        if current.frontmatter.critic_verdict != "grading":
+            return None
+        if not is_grading_claim_stale(
+            current, now=now, timeout_seconds=timeout_seconds
+        ):
+            return None
+        current.frontmatter.critic_verdict = "pending"
+        current.frontmatter.last_error = None
+        write_task_file(current.path, current.frontmatter, current.body)
+        return current
 
 
 async def evaluate_run(
@@ -318,6 +993,9 @@ async def evaluate_run(
     complete_fn: Callable[..., Awaitable[Any]] | None = None,
     session_id: str = "eval",
     skip_critic: bool = False,
+    attempt: int = 1,
+    enforce_daily_cap: bool = False,
+    already_claimed: bool = False,
 ) -> EvalVerdict:
     det = evaluate_deterministic(task, result)
     append_span(
@@ -332,11 +1010,166 @@ async def evaluate_run(
         )
     )
     if not det.passed or skip_critic:
+        if skip_critic:
+            det.skipped_reason = det.skipped_reason or "skip_critic"
         return det
-    # Only call critic when Layer A passed (or is N/A)
-    return await evaluate_with_critic(
-        task, result, complete_fn=complete_fn, session_id=session_id
-    )
+    # Coordinate with the daemon: only one worker may grade Layer B. Claim
+    # pending → grading under the task lock. Callers that already claimed
+    # (daemon) pass ``already_claimed=True``. Tests / offline paths that never
+    # set critic_verdict skip the claim and proceed.
+    we_own_claim = bool(already_claimed)
+    if not already_claimed and task.frontmatter.status == "review":
+        if task.frontmatter.critic_verdict == "grading":
+            return _unavailable_verdict(
+                feedback="critic grading already in progress",
+                skipped_reason="already_grading",
+            )
+        if task.frontmatter.critic_verdict == "pending":
+            claimed = claim_for_critic(task.frontmatter.id)
+            if claimed is None:
+                return _unavailable_verdict(
+                    feedback="critic grading already in progress",
+                    skipped_reason="already_grading",
+                )
+            task = claimed
+            we_own_claim = True
+    # Only call critic when Layer A passed. On cancel / unexpected failure
+    # after claim, release grading so the task cannot stick forever.
+    try:
+        return await evaluate_with_critic(
+            task,
+            result,
+            complete_fn=complete_fn,
+            session_id=session_id,
+            attempt=attempt,
+            enforce_daily_cap=enforce_daily_cap,
+        )
+    except BaseException as exc:
+        if we_own_claim:
+            release_grading_if_held(
+                task.frontmatter.id,
+                reason=f"critic interrupted: {type(exc).__name__}: {exc}",
+            )
+        raise
+
+
+def critic_verdict_from_eval(verdict: EvalVerdict) -> CriticVerdict:
+    """Map an EvalVerdict to the task frontmatter critic_verdict value."""
+    if verdict.passed:
+        return "passed"
+    if verdict.error_class == CRITIC_UNAVAILABLE:
+        return "unavailable"
+    return "failed"
+
+
+def claim_for_critic(task_id: str) -> TaskFile | None:
+    """Atomically claim a pending critic task (pending → grading).
+
+    Returns the claimed task, or ``None`` when another worker holds the lock or
+    the task is no longer ``review`` + ``pending``.
+    """
+    from .locks import task_lock
+    from .markdown import read_task_file, write_task_file
+    from .tasks import find_task_by_id
+
+    with task_lock(task_id) as acquired:
+        if not acquired:
+            return None
+        task = find_task_by_id(task_id)
+        if task is None:
+            return None
+        # Re-read from disk so we do not trust a stale in-memory copy.
+        current = read_task_file(task.path)
+        if current.frontmatter.status != "review":
+            return None
+        if current.frontmatter.critic_verdict != "pending":
+            return None
+        current.frontmatter.critic_verdict = "grading"
+        write_task_file(current.path, current.frontmatter, current.body)
+        return current
+
+
+def apply_critic_outcome(
+    task: TaskFile,
+    verdict: EvalVerdict,
+    *,
+    promote_on_pass: bool = True,
+) -> TaskFile:
+    """Persist critic_verdict and promote to done when Layer B passes.
+
+    Acquires the per-task lock, re-reads the file from disk, and applies the
+    outcome only when the on-disk task is still ``review`` with
+    ``critic_verdict`` in ``pending``/``grading``. A human Reject/reopen or
+    another worker's write is never overwritten. When Layer B passes and the
+    task lists integrations, they are dispatched here (deferred from ``run_task``
+    while the critic was pending).
+    """
+    from .locks import task_lock
+    from .markdown import read_task_file, write_task_file
+    from .policy import status_after_success
+
+    with task_lock(task.frontmatter.id) as acquired:
+        if not acquired:
+            return task
+        try:
+            current = read_task_file(task.path)
+        except (OSError, FileNotFoundError):
+            return task
+        if current.frontmatter.status != "review":
+            return current
+        if current.frontmatter.critic_verdict not in ("pending", "grading"):
+            return current
+
+        current.frontmatter.critic_verdict = critic_verdict_from_eval(verdict)
+        if (
+            promote_on_pass
+            and verdict.passed
+            and status_after_success(
+                current.frontmatter.approval, current.frontmatter.type
+            )
+            == "done"
+        ):
+            current.frontmatter.status = "done"
+            current.frontmatter.last_error = None
+        elif not verdict.passed:
+            current.frontmatter.status = "review"
+            if verdict.error_class == CRITIC_UNAVAILABLE:
+                current.frontmatter.last_error = (
+                    verdict.feedback[:500] or CRITIC_UNAVAILABLE
+                )
+
+        if verdict.passed and current.frontmatter.integrations:
+            from .integrations import dispatch_integrations
+            from .runlogs import latest_run_log, summary_from_run_log
+
+            summary = ""
+            log = latest_run_log(current.frontmatter.id)
+            if log is not None:
+                summary = summary_from_run_log(log.path) or ""
+            try:
+                records = dispatch_integrations(current, summary)
+            except Exception as exc:  # noqa: BLE001 — leave in review on adapter blow-up
+                current.frontmatter.status = "blocked"
+                current.frontmatter.last_error = f"Integration failed: {exc}"
+                current.frontmatter.critic_verdict = "unavailable"
+                write_task_file(current.path, current.frontmatter, current.body)
+                return current
+            if log is not None and log.path.exists():
+                with open(log.path, "a", encoding="utf-8") as handle:
+                    handle.write("\n## Integrations\n\n")
+                    for record in records:
+                        handle.write(
+                            f"- {record.adapter}: {record.status} — {record.detail}\n"
+                        )
+            errors = [r for r in records if r.status == "error"]
+            if errors:
+                current.frontmatter.status = "blocked"
+                current.frontmatter.last_error = (
+                    f"Integration '{errors[0].adapter}' failed: {errors[0].detail}"
+                )
+
+        write_task_file(current.path, current.frontmatter, current.body)
+        return current
 
 
 def _validate_case(case: Any, source: str) -> dict[str, Any]:
@@ -428,6 +1261,7 @@ def _replay_critic(
     async def replay_complete_fn(**_kwargs: Any) -> AssistantTurn:
         return AssistantTurn(text=recorded_reply)
 
+    # Pin engine/model so offline replay does not depend on agents/ overlays.
     return asyncio.run(
         evaluate_with_critic(
             task,
@@ -435,6 +1269,8 @@ def _replay_critic(
             complete_fn=replay_complete_fn,
             session_id="golden-replay",
             trace=False,
+            model=DEFAULT_CAPABILITY_MODEL,
+            engine=DEFAULT_CAPABILITY_ENGINE,
         )
     )
 
@@ -600,7 +1436,7 @@ async def run_capability_suite_async(
 
     engine_name = engine or resolve_capability_engine()
     model_id = model or resolve_capability_model()
-    cost = CostTracker(max_cost_usd=max_cost_usd)
+    cost = CostTracker(max_cost_usd=max_cost_usd, engine=engine_name)
 
     if complete_fn is None:
         from .engines.index import get_engine
@@ -664,6 +1500,7 @@ async def run_capability_suite_async(
                     session_id="capability",
                     trace=False,
                     model=model_id,
+                    engine=engine_name,
                     reference=reference,
                     cost_tracker=cost,
                 )

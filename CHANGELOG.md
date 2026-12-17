@@ -8,8 +8,33 @@ for the 0.x line. The version is the `version` field in `pyproject.toml`.
 
 ## [Unreleased]
 
+### Changed
+
+- Layer B critic hardening (PR #31 review): blocking SDK calls are offloaded with
+  `asyncio.to_thread` and HTTP timeouts so critic timeouts actually fire; 
+  `apply_critic_outcome` re-reads under `task_lock` and never overwrites a human
+  Reject; daemon/spawn coordinate via pending→grading claims; daily spend ledger
+  fails closed on corrupt JSON with flock + atomic writes and reserve/settle;
+  integrations are deferred while `critic_verdict` is `pending`; daemon passes
+  empty summaries through to Layer A and isolates per-task critic errors;
+  `reject_task` / `reopen_task` clear stale `critic_verdict`; score parsing
+  rejects bool/NaN/±inf. Interrupted or failed critic calls after a `grading`
+  claim reset to `unavailable` (never stuck); the daemon reclaims stale
+  `grading` claims older than `max(2 * timeout_seconds, 120)`.
+
 ### Added
 
+- Production Layer B LLM critic (#21). `policies/rules.yaml` gains a `critic:`
+  block (`mode: off|unreviewed|always`, `max_daily_usd`, `timeout_seconds`;
+  default `unreviewed` runs the critic only when a task would otherwise skip
+  human review). Engine and model are pinned in `agents/critic.md`
+  (`gemini` / `gemini-3.1-flash-lite`) via `CriticSpec` / `resolve_critic_spec()`.
+  Tasks that need Layer B stay in `review` until the critic passes; failures,
+  timeouts, daily-cap hits, missing complete functions, and malformed JSON
+  (including `"pass": "false"`) fail closed to human review
+  (`error_class: critic_unavailable`). Daemon `auto_done_sweep` never promotes
+  a task that still requires a critic pass. Confidential tasks redact critic
+  feedback in spans and retry notes.
 - Append-only approval audit trail (#23). Every CLI, Telegram, and clone approve/reject records decision (`approved`/`rejected`), actor (OS user or `telegram:<id>`), timezone-aware UTC timestamp, channel, task id, and the canonical task fingerprint (shared with Telegram Confirm) into `$DELEGATA_HOME/approvals.jsonl` (mode `0600`, metadata only — no task bodies or secrets; confidential tasks omit reasons). Inspect with `delegata audit [--limit N] [--task-id ID] [--json]`; morning briefing (`delegata briefing` and Telegram `/briefing`) summarises recent decisions.
 - Live capability eval suite with a hard USD cost guardrail (completes #10). Capability golden cases (`suite: capability`) carry hand-labelled `reference` answers; `delegata eval run --suite capability` grades them with a live LLM critic (default Gemini `gemini-3.1-flash-lite`, overridable via `--engine` / `--model` or `DELEGATA_EVAL_ENGINE` / `DELEGATA_EVAL_MODEL`). Multi-trial runs default to `k=3` (`--trials`) and report per-case trial outcomes plus `pass_rate`, `pass_at_k`, and `pass_all_k` / `pass^k`. `--max-cost-usd` (default `0.50`) tracks spend from actual token usage and registry prices and stops before starting a call once the cap is reached; JSON records exact spend, tokens, and `budget_hit`. A separate non-blocking workflow (`.github/workflows/eval-capability.yml`) runs weekly and on `workflow_dispatch`, writes `$GITHUB_STEP_SUMMARY`, uploads the JSON artefact, and skips cleanly on schedule when `GEMINI_API_KEY` is missing. Offline `--suite regression` stays $0 and unaffected. See `docs/evals.md`.
 - Approval reminder and timeout policy (part of #11, second of two changes). Queued `approval: required` tasks get one reminder after 4 hours and time out after 24 hours by default (`approval.reminder_after_hours` / `timeout_after_hours` / `timeout_fallback` in `policies/rules.yaml`; `delegata policy validate` checks them). Timeout is fail-closed: `timeout_fallback` must be `stay_blocked`, the task becomes `status: blocked` with `approval: required` and sticky `gated`, and a later Retry/reopen starts a new approval episode rather than running. Reminder and timeout each queue one alert per episode (`approval_reminder` / `approval_timeout`); Telegram renders reminders with Approve/Reject and redacts confidential tasks fully. See `docs/notifications.md`.

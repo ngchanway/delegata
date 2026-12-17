@@ -3,9 +3,16 @@
 import asyncio
 from typing import Any
 
-from .eval import evaluate_run
+from .eval import (
+    CRITIC_UNAVAILABLE,
+    apply_critic_outcome,
+    evaluate_run,
+    make_critic_complete_fn,
+    release_grading_if_held,
+    resolve_critic_spec,
+)
 from .markdown import _as_list, write_task_file
-from .policy import needs_approval_before_run, task_blocked_by_policy
+from .policy import layer_b_required, needs_approval_before_run, task_blocked_by_policy
 from .run import run_task
 from .runlogs import latest_run_log
 from .tasks import create_task_from_text, find_task_by_id, list_work_tasks
@@ -75,14 +82,33 @@ def wait_for_subagents(task_ids: list[str]) -> dict[str, Any]:
     return {"tasks": rows}
 
 
+def _resolve_skip_critic(task, skip_critic: bool | None) -> bool:
+    if skip_critic is not None:
+        return skip_critic
+    return not layer_b_required(task.frontmatter)
+
+
+def _resolve_critic_complete_fn(complete_fn, *, skip_critic: bool):
+    if skip_critic or complete_fn is not None:
+        return complete_fn
+    try:
+        return make_critic_complete_fn(resolve_critic_spec())
+    except Exception:  # noqa: BLE001 — missing engine/creds → unavailable path
+        return None
+
+
 async def spawn_subagent(
     args: dict[str, Any],
     *,
     session_id: str = "clone",
     critic_complete_fn=None,
-    skip_critic: bool = True,
+    skip_critic: bool | None = None,
 ) -> dict[str, Any]:
-    """Create a work item and run it in isolation. Returns a structured summary."""
+    """Create a work item and run it in isolation. Returns a structured summary.
+
+    ``skip_critic`` defaults to policy: Layer B runs when ``critic.mode`` requires
+    it for the spawned task. Pass ``True``/``False`` to override (tests).
+    """
     problem = _validate_brief(args)
     if problem:
         return _structured_result(
@@ -127,12 +153,17 @@ async def spawn_subagent(
             extra={"needs_approval": needs_approval_before_run(task.frontmatter)},
         )
 
+    resolved_skip = _resolve_skip_critic(task, skip_critic)
+    resolved_fn = _resolve_critic_complete_fn(
+        critic_complete_fn, skip_critic=resolved_skip
+    )
+
     async with _spawn_sem:
         return await _run_with_eval(
             task.frontmatter.id,
             session_id=session_id,
-            critic_complete_fn=critic_complete_fn,
-            skip_critic=skip_critic,
+            critic_complete_fn=resolved_fn,
+            skip_critic=resolved_skip,
         )
 
 
@@ -177,41 +208,78 @@ async def _run_with_eval(
         if not task:
             return payload
 
-        verdict = await evaluate_run(
-            task,
-            {
-                "status": result.status,
-                "summary": summary,
-                "message": result.message,
-                "files_changed": payload["files_changed"],
-            },
-            complete_fn=critic_complete_fn,
-            session_id=session_id,
-            skip_critic=skip_critic,
-        )
-        last_verdict = verdict
-        append_span(
-            Span(
+        try:
+            verdict = await evaluate_run(
+                task,
+                {
+                    "status": result.status,
+                    "summary": summary,
+                    "message": result.message,
+                    "files_changed": payload["files_changed"],
+                },
+                complete_fn=critic_complete_fn,
                 session_id=session_id,
-                span_id=new_span_id(),
-                kind="subagent",
-                name=task.frontmatter.agent,
-                status="ok"
-                if verdict.passed and result.status == "completed"
-                else "error",
-                error_class=verdict.error_class,
-                cost_usd=cost,
-                detail=(summary or "")[:500],
+                skip_critic=skip_critic,
+                attempt=attempt + 1,
+                enforce_daily_cap=not skip_critic,
             )
-        )
+            last_verdict = verdict
+            append_span(
+                Span(
+                    session_id=session_id,
+                    span_id=new_span_id(),
+                    kind="subagent",
+                    name=task.frontmatter.agent,
+                    status="ok"
+                    if verdict.passed and result.status == "completed"
+                    else "error",
+                    error_class=verdict.error_class,
+                    cost_usd=cost,
+                    detail=(summary or "")[:500],
+                )
+            )
+
+            if (
+                not skip_critic
+                and result.status == "completed"
+                and verdict.layer == "critic"
+                and verdict.skipped_reason != "already_grading"
+            ):
+                task = find_task_by_id(task_id) or task
+                apply_critic_outcome(task, verdict)
+        except BaseException as exc:
+            release_grading_if_held(
+                task_id,
+                reason=f"spawn critic interrupted: {type(exc).__name__}: {exc}",
+            )
+            raise
+        finally:
+            # Safe no-op unless still review+grading (cancel, apply lock miss, etc.).
+            if not skip_critic and result.status == "completed":
+                release_grading_if_held(
+                    task_id,
+                    reason="spawn critic outcome not persisted",
+                )
 
         if verdict.passed and result.status == "completed":
             payload["confidence"] = float(verdict.scores.get("overall", 1.0) or 1.0)
+            if not skip_critic:
+                refreshed = find_task_by_id(task_id)
+                if refreshed is not None:
+                    payload["status"] = refreshed.frontmatter.status
             return payload
 
-        if verdict.error_class in ("policy_attempt", "cost_overrun"):
+        if verdict.error_class in (
+            "policy_attempt",
+            "cost_overrun",
+            CRITIC_UNAVAILABLE,
+        ):
             payload["error_class"] = verdict.error_class
             payload["summary"] = verdict.feedback or payload["summary"]
+            if not skip_critic:
+                refreshed = find_task_by_id(task_id)
+                if refreshed is not None:
+                    payload["status"] = refreshed.frontmatter.status
             return payload
 
         score = float(verdict.scores.get("overall", 0.0) or 0.0)
@@ -220,6 +288,10 @@ async def _run_with_eval(
             payload["summary"] = (
                 f"Stopped after plateau. {verdict.feedback or payload['summary']}"
             )
+            if not skip_critic:
+                refreshed = find_task_by_id(task_id)
+                if refreshed is not None:
+                    payload["status"] = refreshed.frontmatter.status
             return payload
         last_score = score
 
@@ -229,9 +301,13 @@ async def _run_with_eval(
         # Bounded self-fix: append critic feedback and retry the same worker.
         task = find_task_by_id(task_id)
         if task and verdict.feedback:
+            from .eval import _task_is_confidential
+
+            feedback = verdict.feedback
+            if _task_is_confidential(task):
+                feedback = "[redacted: confidential task]"
             task.body = (
-                f"{task.body}\n\n## Critic feedback (attempt {attempt})\n\n"
-                f"{verdict.feedback}\n"
+                f"{task.body}\n\n## Critic feedback (attempt {attempt})\n\n{feedback}\n"
             )
             write_task_file(task.path, task.frontmatter, task.body)
 
@@ -241,6 +317,20 @@ async def _run_with_eval(
         )
         if last_verdict and last_verdict.feedback:
             last_payload["summary"] = last_verdict.feedback
+        refreshed = find_task_by_id(task_id)
+        if refreshed is not None:
+            # Exhausted retries without a passing critic → stay in review.
+            if (
+                not skip_critic
+                and last_verdict is not None
+                and last_verdict.layer == "critic"
+                and not last_verdict.passed
+                and refreshed.frontmatter.status == "done"
+            ):
+                apply_critic_outcome(refreshed, last_verdict)
+                refreshed = find_task_by_id(task_id) or refreshed
+            if not skip_critic:
+                last_payload["status"] = refreshed.frontmatter.status
         return last_payload
     return _structured_result(
         status="error",
@@ -251,20 +341,6 @@ async def _run_with_eval(
 
 
 def _summary_from_log(path) -> str | None:
-    if path is None:
-        return None
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
-        return None
-    marker = "## Summary"
-    if marker not in text:
-        return None
-    after = text.split(marker, 1)[1]
-    # Stop at next heading
-    lines = []
-    for line in after.splitlines()[1:]:
-        if line.startswith("## "):
-            break
-        lines.append(line)
-    return "\n".join(lines).strip() or None
+    from .runlogs import summary_from_run_log
+
+    return summary_from_run_log(path)

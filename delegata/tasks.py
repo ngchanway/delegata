@@ -276,39 +276,61 @@ def reject_task(
     gated task without a fresh approval. Covers policy-inferred gates and
     explicit ``approval: required`` in frontmatter (via the sticky ``gated``
     flag set on Approve). Genuinely ``auto`` tasks stay ``auto``.
+
+    Clears any stale ``critic_verdict`` so a prior pass/fail cannot linger.
+    Takes the per-task lock so an in-flight critic cannot overwrite the Reject.
     """
+    import time
+
     from .approvals import (
         as_channel,
         default_cli_actor,
         record_decision,
         task_fingerprint,
     )
+    from .locks import task_lock
+    from .markdown import read_task_file
     from .runlogs import latest_run_log
+
+    def _apply(task: TaskFile) -> TaskFile:
+        fingerprint = task_fingerprint(task)
+        who = actor if actor is not None else default_cli_actor()
+        task.frontmatter.status = "blocked"
+        task.frontmatter.last_error = f"Rejected: {reason}"
+        task.frontmatter.critic_verdict = None
+        _approval_after_reject(task)
+        log = latest_run_log(task_id)
+        log_ref = f" (run: {log.path.name})" if log else ""
+        task.body = f"{task.body}\n\n## Rejected\n\n{reason}{log_ref}"
+        write_task_file(task.path, task.frontmatter, task.body)
+        record_decision(
+            decision="rejected",
+            task=task,
+            fingerprint=fingerprint,
+            actor=who,
+            channel=as_channel(channel),
+            reason=reason,
+        )
+        return task
+
+    for attempt in range(3):
+        with task_lock(task_id) as acquired:
+            if acquired:
+                task = find_task_by_id(task_id)
+                if not task:
+                    return None
+                try:
+                    task = read_task_file(task.path)
+                except (OSError, FileNotFoundError):
+                    return None
+                return _apply(task)
+        if attempt < 2:
+            time.sleep(0.05)
 
     task = find_task_by_id(task_id)
     if not task:
         return None
-
-    fingerprint = task_fingerprint(task)
-    who = actor if actor is not None else default_cli_actor()
-
-    task.frontmatter.status = "blocked"
-    task.frontmatter.last_error = f"Rejected: {reason}"
-    _approval_after_reject(task)
-
-    log = latest_run_log(task_id)
-    log_ref = f" (run: {log.path.name})" if log else ""
-    task.body = f"{task.body}\n\n## Rejected\n\n{reason}{log_ref}"
-    write_task_file(task.path, task.frontmatter, task.body)
-    record_decision(
-        decision="rejected",
-        task=task,
-        fingerprint=fingerprint,
-        actor=who,
-        channel=as_channel(channel),
-        reason=reason,
-    )
-    return task
+    return _apply(task)
 
 
 def reopen_task(task_id: str):
@@ -316,20 +338,33 @@ def reopen_task(task_id: str):
 
     Returns (task, error): task is None if not found; error is a block reason
     when dependencies are unmet (task left unchanged in that case).
+
+    Clears any stale ``critic_verdict`` so a prior pass cannot linger across
+    the reopen cycle.
     """
-    task = find_task_by_id(task_id)
-    if not task:
-        return None, None
+    from .locks import task_lock
+    from .markdown import read_task_file
 
-    index = build_task_index(list_work_tasks())
-    block_reason = dependencies_satisfied(task, index)
-    if block_reason:
-        return task, block_reason
+    with task_lock(task_id) as acquired:
+        task = find_task_by_id(task_id)
+        if not task:
+            return None, None
+        if acquired:
+            try:
+                task = read_task_file(task.path)
+            except (OSError, FileNotFoundError):
+                return None, None
 
-    task.frontmatter.status = "queued"
-    task.frontmatter.last_error = None
-    write_task_file(task.path, task.frontmatter, task.body)
-    return task, None
+        index = build_task_index(list_work_tasks())
+        block_reason = dependencies_satisfied(task, index)
+        if block_reason:
+            return task, block_reason
+
+        task.frontmatter.status = "queued"
+        task.frontmatter.last_error = None
+        task.frontmatter.critic_verdict = None
+        write_task_file(task.path, task.frontmatter, task.body)
+        return task, None
 
 
 def create_task_from_text(

@@ -4,7 +4,15 @@ from pathlib import Path
 
 import frontmatter
 
-from .types import Approval, Priority, TaskFile, TaskFrontmatter, TaskStatus, TaskType
+from .types import (
+    Approval,
+    CriticVerdict,
+    Priority,
+    TaskFile,
+    TaskFrontmatter,
+    TaskStatus,
+    TaskType,
+)
 
 
 def _as_list(value: object) -> list[str]:
@@ -55,6 +63,21 @@ def _as_approval(value: object) -> Approval:
     return "auto"
 
 
+def _as_critic_verdict(value: object) -> CriticVerdict | None:
+    if value is None:
+        return None
+    text = _as_str(value)
+    if (
+        text == "pending"
+        or text == "grading"
+        or text == "passed"
+        or text == "failed"
+        or text == "unavailable"
+    ):
+        return text
+    return None
+
+
 def read_task_file(path: str | Path) -> TaskFile:
     filepath = Path(path)
     post = frontmatter.load(filepath)
@@ -89,6 +112,7 @@ def read_task_file(path: str | Path) -> TaskFile:
         integrations=integrations,
         ephemeral_spec=ephemeral_spec,
         acceptance=acceptance,
+        critic_verdict=_as_critic_verdict(meta.get("critic_verdict")),
     )
 
     return TaskFile(path=str(filepath), frontmatter=fm, body=post.content.strip())
@@ -132,6 +156,8 @@ def write_task_file(path: str | Path, fm: TaskFrontmatter, body: str) -> None:
         metadata["ephemeral_spec"] = fm.ephemeral_spec
     if fm.acceptance:
         metadata["acceptance"] = fm.acceptance
+    if fm.critic_verdict is not None:
+        metadata["critic_verdict"] = fm.critic_verdict
 
     post = frontmatter.Post(body.strip() + "\n", handler=None, **metadata)
     filepath.write_text(frontmatter.dumps(post), encoding="utf-8")

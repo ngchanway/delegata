@@ -278,9 +278,9 @@ def test_cli_lifecycle_capture_to_done(tmp_paths, sample_agent, monkeypatch):
         result = runner.invoke(cli_main, ["run", "--task", task_id])
     assert result.exit_code == 0, result.output
 
-    # Knowledge + auto goes straight to done; exercise review CLI via reopen path
-    result = runner.invoke(cli_main, ["task", "reopen", task_id])
-    assert result.exit_code == 0, result.output
+    # With critic.mode unreviewed, knowledge+auto holds at review until Layer B.
+    after_run = list_work_tasks()[0]
+    assert after_run.frontmatter.status == "review"
 
     result = runner.invoke(cli_main, ["task", "done", task_id, "--note", "ok"])
     assert result.exit_code == 0, result.output

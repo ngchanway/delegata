@@ -16,12 +16,30 @@ from typing import Any
 from .agents import load_agent_profile
 from .deps import build_task_index, dependencies_satisfied
 from .engines.index import assess_task_complexity
+from .eval import (
+    CRITIC_UNAVAILABLE,
+    EvalVerdict,
+    apply_critic_outcome,
+    claim_for_critic,
+    evaluate_run,
+    is_grading_claim_stale,
+    make_critic_complete_fn,
+    release_grading_if_held,
+    reset_stale_grading_to_pending,
+    resolve_critic_spec,
+)
 from .markdown import write_task_file
 from .notify import one_line, record_run_failed, scan_approvals
 from .paths import PATHS
-from .policy import matches_auto_done, needs_approval_before_run
+from .policy import (
+    critic_policy,
+    layer_b_required,
+    matches_auto_done,
+    needs_approval_before_run,
+)
 from .run import RunResult, run_task
-from .tasks import list_work_tasks
+from .runlogs import latest_run_log
+from .tasks import find_task_by_id, list_work_tasks
 from .types import TaskFile
 
 PID_FILE_NAME = ".daemon.pid"
@@ -122,24 +140,172 @@ def runnable_queued_tasks(limit: int) -> list[TaskFile]:
     return runnable[:limit]
 
 
+def _task_runtime(task: TaskFile) -> str | None:
+    try:
+        return load_agent_profile(task.frontmatter.agent).runtime
+    except Exception:  # noqa: BLE001 — missing profile → treat runtime as unknown
+        return None
+
+
+def _mark_critic_unavailable(task: TaskFile, reason: str) -> None:
+    """Best-effort: leave the task in review with critic_unavailable."""
+    verdict = EvalVerdict(
+        passed=False,
+        feedback=reason[:500],
+        failures=[reason[:500]],
+        error_class=CRITIC_UNAVAILABLE,
+        layer="critic",
+        skipped_reason="daemon_error",
+    )
+    try:
+        apply_critic_outcome(task, verdict)
+    except Exception as exc:  # noqa: BLE001 — never crash the daemon loop
+        print(
+            f"[daemon] critic mark-unavailable failed for {task.frontmatter.id}: {exc}"
+        )
+
+
+async def apply_pending_critics(task_ids: list[str] | None = None) -> int:
+    """Run Layer B for review tasks still waiting on a critic verdict.
+
+    Returns the number of tasks whose critic outcome was applied. Failures and
+    ``critic_unavailable`` leave the task in ``review`` (never auto-done).
+    Skips fresh ``grading`` claims held by a live spawn; reclaims stale ones
+    whose task-file mtime is older than ``max(2 * timeout_seconds, 120)``.
+    """
+    timeout_seconds = critic_policy().timeout_seconds
+    targets = []
+    wanted = set(task_ids) if task_ids is not None else None
+    for task in list_work_tasks():
+        if wanted is not None and task.frontmatter.id not in wanted:
+            continue
+        if task.frontmatter.status != "review":
+            continue
+        verdict = task.frontmatter.critic_verdict
+        if verdict == "grading" and is_grading_claim_stale(
+            task, timeout_seconds=timeout_seconds
+        ):
+            reset = reset_stale_grading_to_pending(
+                task.frontmatter.id, timeout_seconds=timeout_seconds
+            )
+            if reset is None:
+                continue
+            task = reset
+            verdict = task.frontmatter.critic_verdict
+        if verdict != "pending":
+            continue
+        runtime = _task_runtime(task)
+        complexity = assess_task_complexity(task)
+        if not layer_b_required(
+            task.frontmatter, complexity=complexity, runtime=runtime
+        ):
+            continue
+        targets.append(task)
+
+    if not targets:
+        return 0
+
+    complete_fn = None
+    try:
+        complete_fn = make_critic_complete_fn(resolve_critic_spec())
+    except Exception:  # noqa: BLE001 — missing engine → unavailable per task
+        complete_fn = None
+
+    applied = 0
+    for task in targets:
+        claimed = None
+        persisted = False
+        try:
+            claimed = claim_for_critic(task.frontmatter.id)
+            if claimed is None:
+                # Spawn is grading this task, or it is no longer pending.
+                continue
+
+            log = latest_run_log(claimed.frontmatter.id)
+            summary = ""
+            files_changed: list[str] = []
+            if log and log.path.exists():
+                import frontmatter
+
+                from .markdown import _as_list
+                from .runlogs import summary_from_run_log
+
+                meta = frontmatter.load(log.path).metadata
+                files_changed = _as_list(meta.get("files_changed"))
+                summary = summary_from_run_log(log.path) or str(
+                    meta.get("summary") or ""
+                )
+
+            # Pass the real (possibly empty) summary so Layer A can fail closed.
+            try:
+                verdict = await evaluate_run(
+                    claimed,
+                    {
+                        "status": "completed",
+                        "summary": summary,
+                        "files_changed": files_changed,
+                    },
+                    complete_fn=complete_fn,
+                    session_id=f"daemon-critic-{claimed.frontmatter.id}",
+                    skip_critic=False,
+                    enforce_daily_cap=True,
+                    already_claimed=True,
+                )
+                apply_critic_outcome(claimed, verdict)
+                persisted = True
+                applied += 1
+                print(
+                    f"[daemon] critic → {claimed.frontmatter.id} "
+                    f"({'pass' if verdict.passed else verdict.error_class or 'fail'})"
+                )
+            except BaseException as exc:
+                # CancelledError must propagate after we release the claim.
+                release_grading_if_held(
+                    claimed.frontmatter.id,
+                    reason=f"daemon critic interrupted: {type(exc).__name__}: {exc}",
+                )
+                if isinstance(exc, Exception):
+                    print(f"[daemon] critic error for {task.frontmatter.id}: {exc}")
+                    target = find_task_by_id(task.frontmatter.id) or claimed
+                    _mark_critic_unavailable(target, f"daemon critic error: {exc}")
+                    applied += 1
+                    continue
+                raise
+        except Exception as exc:  # noqa: BLE001 — isolate claim/setup failures
+            print(f"[daemon] critic error for {task.frontmatter.id}: {exc}")
+            target = claimed or find_task_by_id(task.frontmatter.id) or task
+            _mark_critic_unavailable(target, f"daemon critic error: {exc}")
+            applied += 1
+        finally:
+            if claimed is not None and not persisted:
+                release_grading_if_held(
+                    claimed.frontmatter.id,
+                    reason="daemon critic outcome not persisted",
+                )
+    return applied
+
+
 def auto_done_sweep() -> int:
-    """Transition qualifying review tasks to done per auto_done policy rules."""
+    """Transition qualifying review tasks to done per auto_done policy rules.
+
+    Never auto-completes a task that still requires a Layer B critic pass, or
+    whose critic failed / was unavailable / is still grading.
+    """
     completed = 0
     for task in list_work_tasks():
         if task.frontmatter.status != "review":
             continue
 
-        runtime = None
-        try:
-            runtime = load_agent_profile(task.frontmatter.agent).runtime
-        except Exception:
-            pass
-
+        runtime = _task_runtime(task)
         complexity = assess_task_complexity(task)
         if not matches_auto_done(
             task.frontmatter, complexity=complexity, runtime=runtime
         ):
             continue
+
+        if layer_b_required(task.frontmatter, complexity=complexity, runtime=runtime):
+            if task.frontmatter.critic_verdict != "passed":
+                continue
 
         task.frontmatter.status = "done"
         stamp = datetime.datetime.now().isoformat(timespec="seconds")
@@ -209,7 +375,10 @@ class Daemon:
                         return_exceptions=True,
                     )
                     failed = count_failures(batch, list(results))
+                    await apply_pending_critics([t.frontmatter.id for t in batch])
 
+                # Also grade any leftover pending critics (e.g. prior cycle).
+                await apply_pending_critics()
                 completed = auto_done_sweep()
                 ran = len(batch) if batch else 0
                 record_daemon_cycle(ran=ran, auto_done=completed, failed=failed)

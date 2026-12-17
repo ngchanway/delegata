@@ -61,6 +61,7 @@ Credentials resolve keyring, then `$DELEGATA_HOME/.env`, then the shell environm
 - **infer_approval()** - Auto vs required (ops, external-action keywords, sandbox denied patterns)
 - **task_blocked_by_policy()** - Check approval, repo, dependencies (`delegata/deps.py`)
 - **status_after_success() / matches_auto_done()** - Post-run status and daemon auto-done rules
+- **critic_policy() / layer_b_required()** - Layer B critic mode (`off` / `unreviewed` / `always`), daily USD cap, and timeout from `critic:` in `rules.yaml`
 - **approval_waiting_policy()** - Reminder/timeout durations and fail-closed fallback (`stay_blocked`) for queued approvals
 - **validate_policy_rules()** - CLI: `delegata policy validate`
 
@@ -79,6 +80,7 @@ Credentials resolve keyring, then `$DELEGATA_HOME/.env`, then the shell environm
 
 ### 7. Evals (`delegata/eval.py`, `evals/`)
 - **Regression suite** — offline replay of golden cases; gates CI at $0 (`delegata eval run --suite regression`).
+- **Production Layer B critic** — after Layer A passes, an isolated critic (`agents/critic.md`, pinned Gemini `gemini-3.1-flash-lite`) grades worker output when `critic.mode` requires it; fail-closed to human `review`.
 - **Capability suite** — live LLM critic vs hand-labelled references; multi-trial (`pass@k` / `pass^k`) with a hard USD cost cap; weekly non-blocking workflow. Details: [evals.md](evals.md).
 
 ### 8. CLI (`delegata/cli/`)
@@ -153,7 +155,7 @@ engine: claude | gemini | codex
 ```
 
 ### Policy Files
-- `policies/rules.yaml` — type inference, approval, status_after_success, auto_done
+- `policies/rules.yaml` — type inference, approval, status_after_success, auto_done, critic
 - `policies/sandbox.yaml` — allowed runners, denied patterns, max runtime for local execution
 - `policies/integrations.yaml` — adapter enablement (all disabled by default)
 - `projects/registry.yaml` — project name/alias → repo + default agent
