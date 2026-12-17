@@ -24,7 +24,7 @@ uv run delegata task done <task-id> --note "Looks good"
 
 Ops tasks and anything that matches an external-action keyword or a sandbox denied pattern stay `approval: required` until you approve them. Adapters only write drafts under `$DELEGATA_HOME/drafts/`.
 
-For `runtime: local` agents, `policies/sandbox.yaml` always applies an allowlist/denylist. Optional `mode: os` adds OS-level confinement (`sandbox-exec` / `bwrap`); see [architecture.md](architecture.md#local-runner-sandbox-policiessandboxyaml).
+For `runtime: local` agents, `policies/sandbox.yaml` always applies an allowlist/denylist. Optional `mode: os` adds OS-level write/network confinement (`sandbox-exec` / `bwrap`); it does not block reads of `$HOME` / secrets on disk. See [architecture.md](architecture.md#local-runner-sandbox-policiessandboxyaml).
 
 ## Routing
 

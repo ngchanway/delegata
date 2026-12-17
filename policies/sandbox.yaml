@@ -10,7 +10,10 @@
 #          limited to the task repo + a dedicated temp dir, network off by
 #          default, scrubbed environment. Fails closed if the wrapper is
 #          missing; never falls back to unconfined execution.
+#          Confines writes and network, not reads of $HOME / ~/.ssh / .env.
 # allow_network: only meaningful when mode is os (default false).
+# An empty, comment-only, or mode: null file fails closed when present;
+# only a missing file (or omitting the mode key) defaults to none.
 
 mode: none
 allow_network: false

@@ -33,6 +33,14 @@ for the 0.x line. The version is the `version` field in `pyproject.toml`.
   or a missing wrapper fails closed (never unconfined). `delegata doctor` and
   `delegata policy validate` report/check the setting. See `docs/architecture.md`. (Issue #35)
 
+### Fixed
+
+- OS sandbox hardening on #35 / PR #44: empty, comment-only, or `mode: null` `sandbox.yaml`
+  files fail closed when present; `bwrap` gains `--unshare-pid` / `--unshare-ipc` and a `--`
+  separator before the runner argv; local runners start in a new process group and are
+  group-killed on timeout/cancel; Seatbelt allows writes to `/dev/null`, `/dev/zero`, and
+  `/dev/tty`; docs state plainly that `mode: os` does not confine reads of `$HOME` / secrets.
+
 ### Changed
 
 - Telegram bot hardening before multi-user use (#13): `load_state()` prunes malformed or legacy

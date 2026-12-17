@@ -92,9 +92,19 @@ def _merge_denied(file_denied: object) -> list[str]:
     return merged
 
 
-def _parse_mode(raw: object) -> SandboxMode:
-    if raw is None:
+def _parse_mode(raw: object, *, key_present: bool) -> SandboxMode:
+    """Parse ``mode``.
+
+    Omitting the key defaults to ``none`` (backwards compatible). An explicit
+    ``mode: null`` / empty value fails closed when the file exists.
+    """
+    if not key_present:
         return "none"
+    if raw is None:
+        raise SandboxConfigError(
+            "sandbox.mode must be one of: none, os "
+            "(got null; omit the key to default to none)"
+        )
     if raw == "none":
         return "none"
     if raw == "os":
@@ -148,7 +158,7 @@ def _policy_from_mapping(loaded: dict[str, object]) -> SandboxPolicy:
         denied_patterns=_merge_denied(denied),
         max_runtime_seconds=_parse_max_runtime(loaded.get("max_runtime_seconds")),
         require_clean_git=bool(loaded.get("require_clean_git", False)),
-        mode=_parse_mode(loaded.get("mode")),
+        mode=_parse_mode(loaded.get("mode"), key_present="mode" in loaded),
         allow_network=_parse_allow_network(loaded.get("allow_network")),
     )
 
@@ -156,9 +166,12 @@ def _policy_from_mapping(loaded: dict[str, object]) -> SandboxPolicy:
 def load_sandbox_policy() -> SandboxPolicy:
     """Load policies/sandbox.yaml.
 
-    A missing file yields safe defaults (``mode: none``). Broken YAML, an
-    unreadable file, a non-mapping document, or an unknown ``mode`` raises
-    ``SandboxConfigError`` so callers fail closed instead of running unconfined.
+    A missing file yields safe defaults (``mode: none``). When the file exists,
+    an empty/comment-only/null document, broken YAML, an unreadable file, a
+    non-mapping document, an explicit ``mode: null``, or an unknown ``mode``
+    raises ``SandboxConfigError`` so callers fail closed instead of running
+    unconfined. Omitting the ``mode`` key in an otherwise valid mapping still
+    defaults to ``none``.
     """
     path = PATHS.resolve_layered("policies", "sandbox.yaml")
     try:
@@ -176,7 +189,10 @@ def load_sandbox_policy() -> SandboxPolicy:
         ) from e
 
     if loaded is None:
-        return SandboxPolicy()
+        raise SandboxConfigError(
+            f"Sandbox policy is empty or null ({path}); "
+            "refusing to default to mode: none when the file exists"
+        )
     if not isinstance(loaded, dict):
         raise SandboxConfigError(f"Sandbox policy must be a YAML mapping ({path})")
     try:
@@ -189,8 +205,9 @@ def validate_sandbox_policy() -> list[str]:
     """Validate sandbox.yaml. Returns problems (empty if valid).
 
     A missing file is not an error: ``load_sandbox_policy`` applies safe
-    defaults (``mode: none``). Broken YAML, unreadable files, and unknown
-    ``mode`` values are errors (fail closed).
+    defaults (``mode: none``). Empty/null documents, broken YAML, unreadable
+    files, explicit ``mode: null``, and unknown ``mode`` values are errors
+    (fail closed).
     """
     path = PATHS.resolve_layered("policies", "sandbox.yaml")
     if not path.exists():
@@ -311,6 +328,9 @@ def generate_seatbelt_profile(
         "(allow default)",
         "(deny file-write*)",
         f"(allow file-write* (subpath {repo}) (subpath {temp}))",
+        # CLIs commonly redirect to these device nodes; keep them writable.
+        '(allow file-write* (literal "/dev/null") '
+        '(literal "/dev/zero") (literal "/dev/tty"))',
     ]
     if not allow_network:
         lines.append("(deny network*)")
@@ -419,6 +439,8 @@ def build_bwrap_command(
         str(bwrap_path),
         "--die-with-parent",
         "--new-session",
+        "--unshare-pid",
+        "--unshare-ipc",
         "--ro-bind",
         "/",
         "/",
@@ -439,6 +461,8 @@ def build_bwrap_command(
     ]
     if not allow_network:
         cmd.append("--unshare-net")
+    # End of bwrap options — runner paths/flags must not be parsed as options.
+    cmd.append("--")
     cmd.extend(argv)
     return cmd
 
@@ -511,6 +535,8 @@ def bwrap_probe_usable() -> bool:
                 "bwrap",
                 "--die-with-parent",
                 "--new-session",
+                "--unshare-pid",
+                "--unshare-ipc",
                 "--ro-bind",
                 "/",
                 "/",
@@ -521,6 +547,7 @@ def bwrap_probe_usable() -> bool:
                 "--tmpfs",
                 "/tmp",
                 "--unshare-net",
+                "--",
                 "true",
             ],
             capture_output=True,

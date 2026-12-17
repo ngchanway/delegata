@@ -19,6 +19,7 @@ import asyncio
 import os
 import shlex
 import shutil
+import signal
 import sys
 import tempfile
 import uuid
@@ -41,13 +42,35 @@ from .base import BaseEngine, EngineResult, make_error_result
 DEFAULT_RUNNER = "cursor-agent -p {prompt}"
 
 
+def _terminate_process_group(process: asyncio.subprocess.Process) -> None:
+    """SIGKILL the subprocess session/process group, then the process itself.
+
+    Local runners are started with ``start_new_session=True`` so the child is
+    its own process-group leader (pgid == pid). Killing the group reaps nested
+    children (for example ``sleep`` under a shell) that would otherwise become
+    orphans when only the parent is killed.
+    """
+    pid = process.pid
+    if pid is not None:
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+    try:
+        process.kill()
+    except ProcessLookupError:
+        pass
+
+
 class LocalAgentEngine(BaseEngine):
     """Executes tasks by launching a tool-capable agent CLI in the task repo."""
 
     engine_name = "local"
     display_name = "Local"
 
-    def __init__(self, runner_template: str | None = None, timeout: int | None = None):
+    def __init__(
+        self, runner_template: str | None = None, timeout: float | None = None
+    ):
         self.runner_template = (
             runner_template or os.environ.get("DELEGATA_LOCAL_RUNNER") or DEFAULT_RUNNER
         )
@@ -127,6 +150,7 @@ class LocalAgentEngine(BaseEngine):
         if policy.mode == "os":
             print(f"  Sandbox: os (network={'on' if policy.allow_network else 'off'})")
 
+        process: asyncio.subprocess.Process | None = None
         try:
             try:
                 process = await asyncio.create_subprocess_exec(
@@ -135,6 +159,7 @@ class LocalAgentEngine(BaseEngine):
                     env=launch_env,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
+                    start_new_session=True,
                 )
             except FileNotFoundError:
                 missing = launch_argv[0] if launch_argv else argv[0]
@@ -153,9 +178,16 @@ class LocalAgentEngine(BaseEngine):
                     process.communicate(), timeout=timeout
                 )
             except TimeoutError:
-                process.kill()
+                _terminate_process_group(process)
                 await process.wait()
                 return error(f"Local run exceeded max_runtime_seconds ({timeout}s)")
+            except asyncio.CancelledError:
+                _terminate_process_group(process)
+                try:
+                    await process.wait()
+                except Exception:
+                    pass
+                raise
         finally:
             if sandbox_temp is not None:
                 shutil.rmtree(sandbox_temp, ignore_errors=True)

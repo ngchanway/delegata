@@ -173,11 +173,16 @@ Optional OS confinement via `mode`:
 
 Fail-closed guarantees:
 
-- Unknown `mode`, broken/unreadable `sandbox.yaml` → block the run (never fall back to unconfined).
+- Unknown `mode`, explicit `mode: null`, empty/comment-only/`null` `sandbox.yaml` (when the file exists), or broken/unreadable YAML → block the run (never fall back to unconfined). A **missing** file still defaults to `mode: none`; omitting the `mode` key in an otherwise valid mapping also defaults to `none`.
 - `mode: os` when the platform wrapper is missing or the OS is unsupported → block the run (never fall back to unconfined).
 - `delegata doctor` reports `sandbox.mode` and wrapper availability; `delegata policy validate` checks the file.
 
-Limitations: Seatbelt/`bwrap` confine the runner process tree, not cloud APIs the runner may call with its own credentials file on disk inside the allowed write roots. Prefer keeping secrets out of the task repo.
+**Read-isolation boundary:** `sandbox.mode: os` confines **writes** (repo + temp only) and **network** (off by default). It does **not** confine **reads**. The runner can still read `$HOME`, `~/.ssh`, `.env`, and other host files via the read-only root. That matters especially if you set `allow_network: true`, because a compromised or overly broad runner could exfiltrate those files. Prefer keeping secrets out of paths the runner can read, and leave network off unless you need it.
+
+Other limitations: Seatbelt/`bwrap` confine the runner process tree, not cloud APIs the runner may call with its own credentials file on disk inside the allowed write roots.
+
+Also under policy / project config:
+
 - `policies/integrations.yaml` — adapter enablement (all disabled by default)
 - `projects/registry.yaml` — project name/alias → repo + default agent
 

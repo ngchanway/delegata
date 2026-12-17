@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import os
 import platform
 import shutil
 import stat
@@ -102,6 +104,30 @@ def test_invalid_mode_fails_closed(tmp_paths):
         load_sandbox_policy()
 
 
+def test_empty_sandbox_yaml_fails_closed(tmp_paths):
+    write_sandbox(tmp_paths, "")
+    with pytest.raises(SandboxConfigError, match="empty or null"):
+        load_sandbox_policy()
+
+
+def test_comment_only_sandbox_yaml_fails_closed(tmp_paths):
+    write_sandbox(tmp_paths, "# just a comment\n# mode intentionally absent\n")
+    with pytest.raises(SandboxConfigError, match="empty or null"):
+        load_sandbox_policy()
+
+
+def test_explicit_mode_null_fails_closed(tmp_paths):
+    write_sandbox(tmp_paths, "mode:\nallowed_runners: [cursor-agent]\n")
+    with pytest.raises(SandboxConfigError, match="sandbox.mode"):
+        load_sandbox_policy()
+
+
+def test_omitted_mode_key_defaults_to_none(tmp_paths):
+    write_sandbox(tmp_paths, {"allowed_runners": ["cursor-agent"]})
+    policy = load_sandbox_policy()
+    assert policy.mode == "none"
+
+
 def test_broken_yaml_fails_closed(tmp_paths):
     write_sandbox(tmp_paths, "mode: [\n  not: valid\n")
     with pytest.raises(SandboxConfigError, match="not valid YAML"):
@@ -196,6 +222,9 @@ def test_generate_seatbelt_profile_write_roots_and_network():
     assert "(version 1)" in profile
     assert "(deny file-write*)" in profile
     assert "(deny network*)" in profile
+    assert '(literal "/dev/null")' in profile
+    assert '(literal "/dev/zero")' in profile
+    assert '(literal "/dev/tty")' in profile
     assert escape_seatbelt_string(str(repo.resolve())) in profile
     assert escape_seatbelt_string(str(temp.resolve())) in profile
 
@@ -219,20 +248,24 @@ def test_build_bwrap_command_confinement_flags(tmp_path):
     assert cmd[0] == "/usr/bin/bwrap"
     assert "--die-with-parent" in cmd
     assert "--new-session" in cmd
+    assert "--unshare-pid" in cmd
+    assert "--unshare-ipc" in cmd
     assert "--unshare-net" in cmd
     assert "--ro-bind" in cmd
     assert "--tmpfs" in cmd
+    assert "--" in cmd
     # RW binds for repo and temp
     repo_s = str(repo.resolve())
     temp_s = str(temp.resolve())
     assert cmd[cmd.index("--bind") + 1] == repo_s or repo_s in cmd
     assert temp_s in cmd
-    assert cmd[-2:] == argv
+    assert cmd[cmd.index("--") + 1 :] == argv
 
     with_net = build_bwrap_command(
         argv, repo_dir=repo, temp_dir=temp, allow_network=True
     )
     assert "--unshare-net" not in with_net
+    assert with_net[with_net.index("--") + 1 :] == argv
 
 
 def test_build_sandbox_exec_command_embeds_profile(tmp_path):
@@ -342,8 +375,10 @@ def test_wrap_os_linux_uses_bwrap(tmp_path, monkeypatch):
         ["mock-runner.sh", "x"], repo_dir=repo, temp_dir=temp, policy=policy
     )
     assert cmd[0] == "/usr/bin/bwrap"
+    assert "--unshare-pid" in cmd
+    assert "--unshare-ipc" in cmd
     assert "--unshare-net" in cmd
-    assert cmd[-2:] == ["mock-runner.sh", "x"]
+    assert cmd[cmd.index("--") + 1 :] == ["mock-runner.sh", "x"]
 
 
 @pytest.mark.asyncio
@@ -503,7 +538,11 @@ async def test_local_engine_os_mode_passes_scrubbed_env_and_wrapper(
     call_argv = mock_exec.call_args.args
     assert call_argv[0] == "/usr/bin/bwrap"
     assert "--die-with-parent" in call_argv
+    assert "--unshare-pid" in call_argv
+    assert "--unshare-ipc" in call_argv
     assert "--unshare-net" in call_argv
+    assert "--" in call_argv
+    assert mock_exec.call_args.kwargs.get("start_new_session") is True
     env = mock_exec.call_args.kwargs["env"]
     assert env is not None
     assert "OPENAI_API_KEY" not in env
@@ -559,6 +598,108 @@ def test_os_sandbox_wrapper_info_shape():
     assert "available" in info
     assert "detail" in info
     assert isinstance(info["available"], bool)
+
+
+# --- process-group reaping on timeout / cancel --------------------------------
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+@pytest.mark.asyncio
+async def test_timeout_kills_child_process_group(tmp_paths, tmp_path, monkeypatch):
+    """Timeout must kill nested children, not leave them as orphans."""
+    write_sandbox(
+        tmp_paths,
+        {
+            "mode": "none",
+            "allowed_runners": ["spawn-sleep.sh"],
+            "denied_patterns": ["rm -rf"],
+            "max_runtime_seconds": 1,
+        },
+    )
+    pid_file = tmp_path / "child.pid"
+    runner = write_runner(
+        tmp_path,
+        "spawn-sleep.sh",
+        f"#!/bin/bash\nsleep 60 &\necho $! > {pid_file}\nwait\n",
+    )
+    monkeypatch.setenv("DELEGATA_LOCAL_RUNNER", runner)
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    engine = LocalAgentEngine(timeout=0.3)
+    task = make_task(task_id="t-timeout-pg", task_type="code", repo=str(repo))
+    profile = make_profile(runtime="local", cwd="${task.repo}")
+
+    result = await engine.run(task, profile, "prompt")
+    assert result["status"] == "error"
+    assert result["error"] is not None
+    assert "max_runtime_seconds" in result["error"]
+
+    # Wait briefly for the pid file (written before sleep) and confirm death.
+    for _ in range(50):
+        if pid_file.exists() and pid_file.read_text().strip().isdigit():
+            break
+        await asyncio.sleep(0.05)
+    assert pid_file.exists(), "runner should have recorded the child pid"
+    child_pid = int(pid_file.read_text().strip())
+    for _ in range(50):
+        if not _pid_alive(child_pid):
+            break
+        await asyncio.sleep(0.05)
+    assert not _pid_alive(child_pid), f"orphan child pid {child_pid} still alive"
+
+
+@pytest.mark.asyncio
+async def test_cancel_kills_child_process_group(tmp_paths, tmp_path, monkeypatch):
+    """CancelledError must also tear down the whole process group."""
+    write_sandbox(
+        tmp_paths,
+        {
+            "mode": "none",
+            "allowed_runners": ["spawn-sleep.sh"],
+            "denied_patterns": ["rm -rf"],
+        },
+    )
+    pid_file = tmp_path / "child.pid"
+    runner = write_runner(
+        tmp_path,
+        "spawn-sleep.sh",
+        f"#!/bin/bash\nsleep 60 &\necho $! > {pid_file}\nwait\n",
+    )
+    monkeypatch.setenv("DELEGATA_LOCAL_RUNNER", runner)
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    engine = LocalAgentEngine(timeout=30)
+    task = make_task(task_id="t-cancel-pg", task_type="code", repo=str(repo))
+    profile = make_profile(runtime="local", cwd="${task.repo}")
+
+    run_task = asyncio.create_task(engine.run(task, profile, "prompt"))
+    for _ in range(100):
+        if pid_file.exists() and pid_file.read_text().strip().isdigit():
+            break
+        await asyncio.sleep(0.05)
+    assert pid_file.exists(), "runner should have recorded the child pid"
+    child_pid = int(pid_file.read_text().strip())
+
+    run_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await run_task
+
+    for _ in range(50):
+        if not _pid_alive(child_pid):
+            break
+        await asyncio.sleep(0.05)
+    assert not _pid_alive(child_pid), f"orphan child pid {child_pid} still alive"
 
 
 # --- optional live bwrap confinement ------------------------------------------
