@@ -8,6 +8,15 @@ for the 0.x line. The version is the `version` field in `pyproject.toml`.
 
 ## [Unreleased]
 
+### Added
+
+- Installable wheel and PyPI Trusted Publishing (#34). Default assets (`agents/`, `policies/`,
+  `skills/`, `evals/`, `projects/`, `examples/`, `.env.example`) ship as package data under
+  `delegata._data` and resolve via `importlib.resources` when there is no source checkout, so
+  `uv tool install delegata` works outside a git tree. CI gains a `wheel-smoke` job; release tags
+  publish sdist + wheel to PyPI over OIDC (`environment: pypi`, no stored token). Version stays
+  `0.2.0` in this change; first PyPI upload is expected with `v0.3.0`. See `RELEASING.md`.
+
 ### Changed
 
 - Telegram bot hardening before multi-user use (#13): `load_state()` prunes malformed or legacy
@@ -16,6 +25,9 @@ for the 0.x line. The version is the `version` field in `pyproject.toml`.
   tokens carry a creation timestamp with a 24-hour TTL, are reused only for the same scope while
   unexpired, and are capped (500 newest); sensitive-term redaction caches registry/work-file stats
   with a 60-second safety net. See `docs/telegram.md`.
+- `RELEASING.md` documents PyPI Trusted Publisher setup (`ngchanway/delegata`, workflow
+  `release.yml`, environment `pypi`) and replaces the earlier “PyPI is not yet supported” note.
+- README quick start features `uv tool install delegata` (and the git URL until v0.3.0 is on PyPI).
 
 ## [0.2.0] - 2026-12-17
 

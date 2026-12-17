@@ -9,20 +9,25 @@ Precedence for the home directory:
 
 State directories (tasks, memory, logs, drafts) live only under home.
 Layered directories (agents, skills, policies, evals, projects) use the
-repo file unless a same-named file in home exists; extra home files are
-added. Tests that replace a ``PATHS`` directory see only that directory.
+shipped default file unless a same-named file in home exists; extra home
+files are added. Tests that replace a ``PATHS`` directory see only that
+directory.
+
+Shipped defaults come from the source checkout when present, otherwise from
+package data under ``delegata._data`` (wheel / ``uv tool install``).
 """
 
 from __future__ import annotations
 
+import atexit
 import os
+from contextlib import ExitStack
+from importlib import resources
 from pathlib import Path
 
 import yaml
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-# Historical name. Code and tests import ROOT as the repository checkout.
-ROOT = REPO_ROOT
+_PACKAGE_DIR = Path(__file__).resolve().parent
 
 DEFAULT_HOME = Path.home() / ".delegata"
 
@@ -45,6 +50,81 @@ LAYERED_DIR_NAMES = (
     "evals",
     "projects",
 )
+
+# Asset trees hatchling force-includes into ``delegata._data`` for wheels.
+SHIPPED_DIR_NAMES = LAYERED_DIR_NAMES + ("examples",)
+
+_bundle_stack: ExitStack | None = None
+_bundle_root: Path | None = None
+
+
+def _looks_like_checkout(root: Path) -> bool:
+    """True when ``root`` is a Delegata source tree (not a bare site-packages)."""
+    return (
+        (root / "pyproject.toml").is_file()
+        and (root / "delegata").is_dir()
+        and (root / "agents").is_dir()
+        and (root / "policies").is_dir()
+    )
+
+
+def detect_checkout_root() -> Path | None:
+    """Return the git/source checkout root, or ``None`` for a wheel install."""
+    candidate = _PACKAGE_DIR.parent
+    if _looks_like_checkout(candidate):
+        return candidate
+    return None
+
+
+def _bundled_defaults_root() -> Path:
+    """Filesystem path to ``delegata._data`` (zip-safe via ``as_file``)."""
+    global _bundle_stack, _bundle_root
+    if _bundle_root is not None:
+        return _bundle_root
+    traversable = resources.files("delegata._data")
+    stack = ExitStack()
+    root = Path(stack.enter_context(resources.as_file(traversable)))
+    if not (root / "agents").is_dir() or not (root / "policies").is_dir():
+        stack.close()
+        raise RuntimeError(
+            "Packaged defaults are missing from delegata._data. "
+            "Reinstall the wheel, or run from a source checkout."
+        )
+    atexit.register(stack.close)
+    _bundle_stack = stack
+    _bundle_root = root
+    return root
+
+
+def defaults_root() -> Path:
+    """Root of shipped default assets (checkout or packaged ``_data``)."""
+    checkout = detect_checkout_root()
+    if checkout is not None:
+        return checkout
+    return _bundled_defaults_root()
+
+
+def env_example_path(root: Path | None = None) -> Path:
+    """Path to the shipped ``.env.example`` (checkout root or package data)."""
+    base = root if root is not None else defaults_root()
+    checkout_style = base / ".env.example"
+    if checkout_style.is_file():
+        return checkout_style
+    return base / "dotenv.example"
+
+
+# Snapshot at import for callers that still read these module attributes.
+# Prefer ``detect_checkout_root()`` / ``defaults_root()`` for live resolution.
+# Tests that simulate a wheel should patch those functions, not these names.
+CHECKOUT_ROOT: Path | None = detect_checkout_root()
+DEFAULTS_ROOT: Path = (
+    CHECKOUT_ROOT if CHECKOUT_ROOT is not None else _PACKAGE_DIR / "_data"
+)
+
+# Historical names. In a checkout these are the repository root; in a wheel
+# install they point at packaged defaults (not a git tree).
+REPO_ROOT: Path = CHECKOUT_ROOT if CHECKOUT_ROOT is not None else DEFAULTS_ROOT
+ROOT: Path = REPO_ROOT
 
 
 def config_file() -> Path:
@@ -75,10 +155,18 @@ def home_resolution() -> tuple[Path, str]:
 
 
 def home_inside_repo(home: Path | None = None) -> bool:
-    """True when home is the checkout or a directory inside it."""
+    """True when home is the checkout/packaged defaults tree or inside it."""
     target = (home if home is not None else home_resolution()[0]).resolve()
-    repo = REPO_ROOT.resolve()
-    return target == repo or repo in target.parents
+    roots: list[Path] = []
+    checkout = detect_checkout_root()
+    if checkout is not None:
+        roots.append(checkout.resolve())
+    else:
+        try:
+            roots.append(defaults_root().resolve())
+        except RuntimeError:
+            return False
+    return any(target == root or root in target.parents for root in roots)
 
 
 def safe_relative(relative: str) -> str:
@@ -127,7 +215,7 @@ class Paths:
     memory: Path
     improvements: Path
     logs: Path
-    # Layered directories (repo defaults, home overrides).
+    # Layered directories (shipped defaults, home overrides).
     agents: Path
     skills: Path
     policies: Path
@@ -136,7 +224,7 @@ class Paths:
     delegation_policy: Path
 
     def __init__(self) -> None:
-        self.repo = REPO_ROOT
+        self.repo = defaults_root()
         self.home = DEFAULT_HOME
         self.rebind()
 
@@ -154,18 +242,20 @@ class Paths:
         self.memory = home / "memory"
         self.improvements = home / "improvements"
         self.logs = home / "logs"
-        self.agents = self.repo / "agents"
-        self.skills = self.repo / "skills"
-        self.policies = self.repo / "policies"
-        self.evals = self.repo / "evals"
-        self.projects = self.repo / "projects"
-        self.delegation_policy = self.repo / "policies" / "delegation.md"
+        defaults = defaults_root()
+        self.repo = defaults
+        self.agents = defaults / "agents"
+        self.skills = defaults / "skills"
+        self.policies = defaults / "policies"
+        self.evals = defaults / "evals"
+        self.projects = defaults / "projects"
+        self.delegation_policy = defaults / "policies" / "delegation.md"
 
     def _canonical(self, name: str) -> Path:
         if name in STATE_DIR_NAMES:
             return home_resolution()[0] / name
         if name in LAYERED_DIR_NAMES:
-            return self.repo / name
+            return defaults_root() / name
         raise KeyError(name)
 
     def is_redirected(self, name: str) -> bool:
@@ -177,7 +267,7 @@ class Paths:
             return True
 
     def resolve_layered(self, name: str, relative: str) -> Path:
-        """File to read: redirected dir, else home override, else repo default."""
+        """File to read: redirected dir, else home override, else shipped default."""
         if name not in LAYERED_DIR_NAMES:
             raise KeyError(name)
         relative = safe_relative(relative)
@@ -187,7 +277,7 @@ class Paths:
         home_file = path_under_root(home_root, relative)
         if home_file.exists():
             return home_file
-        return path_under_root(self.repo / name, relative)
+        return path_under_root(defaults_root() / name, relative)
 
     def iter_layered(self, name: str, pattern: str) -> list[Path]:
         """Files matching ``pattern``. Home entries override same relative paths."""
@@ -200,7 +290,7 @@ class Paths:
             return sorted(p for p in root.glob(pattern) if p.is_file())
 
         found: dict[str, Path] = {}
-        for root in (self.repo / name, self.home / name):
+        for root in (defaults_root() / name, self.home / name):
             if not root.is_dir():
                 continue
             for path in root.glob(pattern):

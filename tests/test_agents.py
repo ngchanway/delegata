@@ -12,7 +12,7 @@ from delegata.agents import (
     resolve_cwd,
     user_can_access_agent,
 )
-from delegata.paths import ROOT
+from delegata.paths import defaults_root
 from tests.conftest import make_profile
 
 
@@ -133,8 +133,8 @@ def test_resolve_cwd():
 
     # ${DELEGATA_ROOT} interpolation
     profile = make_profile(cwd="${DELEGATA_ROOT}")
-    assert resolve_cwd(profile) == str(ROOT)
+    assert resolve_cwd(profile) == str(defaults_root())
 
     # Literal cwd passthrough; default is repo root
     assert resolve_cwd(make_profile(cwd="/opt/x")) == "/opt/x"
-    assert resolve_cwd(make_profile(cwd=None)) == str(ROOT)
+    assert resolve_cwd(make_profile(cwd=None)) == str(defaults_root())

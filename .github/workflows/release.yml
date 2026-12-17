@@ -1,6 +1,8 @@
-# Publish a GitHub Release when a v* tag is pushed.
-# Notes come from CHANGELOG.md via scripts/extract_release_notes.py.
-# Does not publish to PyPI (Delegata runs from a git checkout during 0.x).
+# Publish a GitHub Release and (via Trusted Publishing) upload to PyPI when a
+# v* tag is pushed. Notes come from CHANGELOG.md via scripts/extract_release_notes.py.
+# Builds sdist + wheel once; the publish job reuses those artefacts over OIDC
+# (no stored PyPI token). Requires a one-time PyPI Trusted Publisher for
+# ngchanway/delegata, workflow release.yml, environment pypi — see RELEASING.md.
 name: Release
 
 on:
@@ -20,6 +22,8 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+    outputs:
+      tag: ${{ github.ref_name }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -53,10 +57,35 @@ jobs:
             --tag "${GITHUB_REF_NAME}" \
             --output "${RUNNER_TEMP}/release-notes.md"
 
-      - name: Verify package build
+      - name: Build sdist and wheel
         run: |
           set -euo pipefail
           uv build --out-dir "${RUNNER_TEMP}/delegata-build"
+          ls -la "${RUNNER_TEMP}/delegata-build"
+
+      - name: Wheel install smoke (outside checkout)
+        run: |
+          set -euo pipefail
+          SMOKE="$(mktemp -d "${RUNNER_TEMP}/wheel-smoke.XXXXXX")"
+          WHL="$(echo "${RUNNER_TEMP}"/delegata-build/delegata-*.whl)"
+          uv venv "$SMOKE/venv"
+          uv pip install --python "$SMOKE/venv/bin/python" "$WHL"
+          export PATH="$SMOKE/venv/bin:$PATH"
+          export DELEGATA_HOME="$SMOKE/home"
+          unset XDG_CONFIG_HOME
+          cd "$SMOKE"
+          delegata --help >/dev/null
+          delegata init
+          delegata status
+          delegata policy validate
+
+      - name: Upload dist artefacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: python-dist
+          path: ${{ runner.temp }}/delegata-build/
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Create GitHub Release
         env:
@@ -72,3 +101,26 @@ jobs:
             --notes-file "${RUNNER_TEMP}/release-notes.md" \
             --verify-tag \
             "${EXTRA[@]}"
+
+  publish-pypi:
+    name: publish-pypi
+    needs: release
+    # Prerelease tags (vX.Y.Z-*) still get a GitHub Release; skip PyPI.
+    if: ${{ !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: pypi
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Download dist artefacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: python-dist
+          path: dist
+
+      - name: Publish to PyPI (Trusted Publishing)
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist

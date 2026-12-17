@@ -83,6 +83,25 @@ jobs:
       - name: Check AGENTS.md matches the repo
         run: uv run python scripts/check_agents_md.py
 
+  wheel-smoke:
+    name: wheel-smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Wheel install smoke (outside checkout)
+        run: bash scripts/wheel_smoke.sh
+
   gitleaks:
     name: gitleaks
     runs-on: ubuntu-latest
@@ -123,7 +142,7 @@ jobs:
   test:
     name: test
     if: always()
-    needs: [tests, gitleaks, typecheck]
+    needs: [tests, gitleaks, typecheck, wheel-smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -133,6 +152,8 @@ jobs:
           echo "tests=${{ needs.tests.result }}"
           echo "gitleaks=${{ needs.gitleaks.result }}"
           echo "typecheck=${{ needs.typecheck.result }}"
+          echo "wheel-smoke=${{ needs.wheel-smoke.result }}"
           test "${{ needs.tests.result }}" = "success"
           test "${{ needs.gitleaks.result }}" = "success"
           test "${{ needs.typecheck.result }}" = "success"
+          test "${{ needs.wheel-smoke.result }}" = "success"

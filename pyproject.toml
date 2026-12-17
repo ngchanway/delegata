@@ -27,6 +27,45 @@ delegata = "delegata.cli:main"
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+# Wheel installs must ship the same default assets a checkout has next to the
+# package. Keep the trees at the repo root for editable/dev use; hatchling
+# copies them into delegata/_data for the wheel.
+[tool.hatch.build.targets.wheel.force-include]
+"agents" = "delegata/_data/agents"
+"policies" = "delegata/_data/policies"
+"skills" = "delegata/_data/skills"
+"evals" = "delegata/_data/evals"
+"projects" = "delegata/_data/projects"
+"examples" = "delegata/_data/examples"
+".env.example" = "delegata/_data/dotenv.example"
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/delegata",
+    "/agents",
+    "/policies",
+    "/skills",
+    "/evals",
+    "/projects",
+    "/examples",
+    "/.env.example",
+    "/tests",
+    "/scripts",
+    "/docs",
+    "/README.md",
+    "/LICENSE",
+    "/NOTICE",
+    "/CHANGELOG.md",
+    "/AGENTS.md",
+    "/CLAUDE.md",
+    "/RELEASING.md",
+    "/SECURITY.md",
+    "/CONTRIBUTING.md",
+    "/pyproject.toml",
+    "/pyrightconfig.json",
+    "/uv.lock",
+]
+
 [dependency-groups]
 dev = [
     "basedpyright>=1.40.2",
