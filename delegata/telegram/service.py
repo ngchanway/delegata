@@ -22,13 +22,20 @@ from ..types import TaskFile
 from .config import (
     CONFIRM_TTL,
     BotState,
+    CallbackToken,
     HeldMessage,
     PendingConfirm,
     TelegramSettings,
+    callback_token_expired,
+    callback_token_matches,
+    cap_callback_tokens,
     load_settings,
     load_state,
+    make_callback_token,
     pending_is_current,
+    pending_owned_by,
     prune_expired_pending,
+    prune_expired_tokens,
     remember_chat,
     save_state,
     target_chat_ids,
@@ -180,22 +187,58 @@ def _guard(outgoing: Outgoing, settings: TelegramSettings) -> Outgoing:
     return Outgoing(text=safe, buttons=outgoing.buttons, urgent=outgoing.urgent)
 
 
-def _token_for(state: BotState, task_id: str) -> str:
+def _token_for(
+    state: BotState,
+    task_id: str,
+    *,
+    chat_id: int,
+    user_id: int | None = None,
+    now: datetime | None = None,
+) -> str:
+    """Return a chat-scoped callback token, reusing an unexpired match when possible."""
+    moment = _now(now)
     for token, existing in state.tokens.items():
-        if existing == task_id:
-            return token
+        if existing.task_id != task_id:
+            continue
+        if existing.chat_id != chat_id:
+            continue
+        if (
+            user_id is not None
+            and existing.user_id is not None
+            and existing.user_id != user_id
+        ):
+            continue
+        if callback_token_expired(existing, moment):
+            continue
+        return token
+    # Wall-clock creation time so load_state()'s TTL prune stays aligned with
+    # real age; handlers still evaluate expiry against their injected ``now``.
+    entry = make_callback_token(
+        task_id, chat_id=chat_id, user_id=user_id, created_at=datetime.now(tz=UTC)
+    )
     for _ in range(5):
         token = secrets.token_hex(4)
         if token not in state.tokens:
-            state.tokens[token] = task_id
+            state.tokens[token] = entry
+            cap_callback_tokens(state)
             return token
     token = secrets.token_hex(4)
-    state.tokens[token] = task_id
+    state.tokens[token] = entry
+    cap_callback_tokens(state)
     return token
 
 
-def _buttons_for(task: TaskFile, state: BotState) -> list[list[Button]]:
-    token = _token_for(state, task.frontmatter.id)
+def _buttons_for(
+    task: TaskFile,
+    state: BotState,
+    *,
+    chat_id: int,
+    user_id: int | None = None,
+    now: datetime | None = None,
+) -> list[list[Button]]:
+    token = _token_for(
+        state, task.frontmatter.id, chat_id=chat_id, user_id=user_id, now=now
+    )
     row: list[Button] = []
     if task.frontmatter.approval == "required":
         row.append(Button("Approve", f"a:{token}"))
@@ -223,12 +266,24 @@ def _details(task: TaskFile) -> str:
     )
 
 
-def _card(task: TaskFile, lead: str, state: BotState) -> Outgoing:
+def _card(
+    task: TaskFile,
+    lead: str,
+    state: BotState,
+    *,
+    chat_id: int,
+    user_id: int | None = None,
+    now: datetime | None = None,
+) -> Outgoing:
     if task_is_confidential(task):
         text = _details(task)
     else:
         text = f"{lead}\n{_details(task)}" if lead else _details(task)
-    return Outgoing(text=text, buttons=_buttons_for(task, state), urgent=True)
+    return Outgoing(
+        text=text,
+        buttons=_buttons_for(task, state, chat_id=chat_id, user_id=user_id, now=now),
+        urgent=True,
+    )
 
 
 def _help() -> Outgoing:
@@ -239,7 +294,14 @@ def _find(task_id: str) -> TaskFile | None:
     return find_task_by_id(task_id)
 
 
-def _create(text: str, state: BotState) -> Outgoing:
+def _create(
+    text: str,
+    state: BotState,
+    *,
+    chat_id: int,
+    user_id: int,
+    now: datetime,
+) -> Outgoing:
     cleaned = text.strip()
     if not cleaned:
         return Outgoing("Send the task text after /new.", urgent=True)
@@ -251,19 +313,25 @@ def _create(text: str, state: BotState) -> Outgoing:
         lead = "Saved a confidential task on this machine."
         return Outgoing(
             text=f"{lead}\n{_details(task)}",
-            buttons=_buttons_for(task, state),
+            buttons=_buttons_for(
+                task, state, chat_id=chat_id, user_id=user_id, now=now
+            ),
             urgent=True,
         )
-    return _card(task, "Queued.", state)
+    return _card(task, "Queued.", state, chat_id=chat_id, user_id=user_id, now=now)
 
 
-def _list(state: BotState) -> list[Outgoing]:
+def _list(
+    state: BotState, *, chat_id: int, user_id: int, now: datetime
+) -> list[Outgoing]:
     tasks = list_work_tasks()
     if not tasks:
         return [Outgoing("No tasks in work/.", urgent=True)]
     messages = []
     for task in tasks[:_LIST_LIMIT]:
-        messages.append(_card(task, "", state))
+        messages.append(
+            _card(task, "", state, chat_id=chat_id, user_id=user_id, now=now)
+        )
     extra = len(tasks) - _LIST_LIMIT
     if extra > 0:
         messages.append(
@@ -327,18 +395,32 @@ def _brief_line(task: TaskFile) -> str:
     return f"{task.frontmatter.id} — {task.frontmatter.title[:80]}"
 
 
-def _show(task_id: str, state: BotState) -> Outgoing:
+def _show(
+    task_id: str,
+    state: BotState,
+    *,
+    chat_id: int,
+    user_id: int,
+    now: datetime,
+) -> Outgoing:
     task = _find(task_id)
     if task is None:
         return Outgoing("No task with that id.", urgent=True)
-    return _card(task, "", state)
+    return _card(task, "", state, chat_id=chat_id, user_id=user_id, now=now)
 
 
 def _clear_pending(state: BotState, task_id: str) -> None:
     state.pending.pop(_pending_key(task_id), None)
 
 
-def _ensure_pending(state: BotState, key: str, now: datetime, fingerprint: str) -> None:
+def _ensure_pending(
+    state: BotState,
+    key: str,
+    now: datetime,
+    fingerprint: str,
+    *,
+    user_id: int,
+) -> None:
     """Create or keep a pending record. Does not extend a live deadline."""
     existing = state.pending.get(key)
     if (
@@ -346,12 +428,14 @@ def _ensure_pending(state: BotState, key: str, now: datetime, fingerprint: str) 
         and existing.action == "approve"
         and pending_is_current(existing, now)
         and existing.fingerprint == fingerprint
+        and pending_owned_by(existing, user_id)
     ):
         return
     state.pending[key] = PendingConfirm(
         action="approve",
         until=(now + CONFIRM_TTL).isoformat(),
         fingerprint=fingerprint,
+        user_id=user_id,
     )
 
 
@@ -368,8 +452,15 @@ def _pending_still_valid(task: TaskFile) -> bool:
     )
 
 
-def _confirm_buttons(state: BotState, task_id: str) -> list[list[Button]]:
-    token = _token_for(state, task_id)
+def _confirm_buttons(
+    state: BotState,
+    task_id: str,
+    *,
+    chat_id: int,
+    user_id: int,
+    now: datetime,
+) -> list[list[Button]]:
+    token = _token_for(state, task_id, chat_id=chat_id, user_id=user_id, now=now)
     return [
         [
             Button("Confirm", f"c:{token}"),
@@ -385,12 +476,17 @@ def _try_confirm(
     *,
     missing_prompt: str,
     actor: str,
+    user_id: int,
+    chat_id: int,
 ) -> Outgoing | None:
     """Handle a Confirm attempt. Returns a reply, or None when Approve is needed."""
     key = _pending_key(task.frontmatter.id)
     pending = state.pending.get(key)
     if pending is None or pending.action != "approve":
         return Outgoing(missing_prompt, urgent=True)
+    # Another user's pending Confirm must not be cleared or used.
+    if not pending_owned_by(pending, user_id):
+        return Outgoing("That button expired. Send /tasks.", urgent=True)
     if not pending_is_current(pending, now):
         _clear_pending(state, task.frontmatter.id)
         return Outgoing(missing_prompt, urgent=True)
@@ -407,37 +503,68 @@ def _try_confirm(
             urgent=True,
         )
     _clear_pending(state, task.frontmatter.id)
-    return _commit_approve(task, state, actor=actor)
+    return _commit_approve(
+        task, state, actor=actor, chat_id=chat_id, user_id=user_id, now=now
+    )
 
 
 def _start_high_risk_confirm(
-    task: TaskFile, state: BotState, now: datetime, prompt: str
+    task: TaskFile,
+    state: BotState,
+    now: datetime,
+    prompt: str,
+    *,
+    chat_id: int,
+    user_id: int,
 ) -> Outgoing:
     key = _pending_key(task.frontmatter.id)
     if not _pending_still_valid(task):
         _clear_pending(state, task.frontmatter.id)
         if task.frontmatter.approval == "auto":
-            return _card(task, "Policy already allows this task to run.", state)
+            return _card(
+                task,
+                "Policy already allows this task to run.",
+                state,
+                chat_id=chat_id,
+                user_id=user_id,
+                now=now,
+            )
         return Outgoing(
             "Nothing to confirm. The task is unchanged.",
             urgent=True,
         )
-    _ensure_pending(state, key, now, task_fingerprint(task))
+    _ensure_pending(state, key, now, task_fingerprint(task), user_id=user_id)
     return Outgoing(
         prompt,
-        buttons=_confirm_buttons(state, task.frontmatter.id),
+        buttons=_confirm_buttons(
+            state, task.frontmatter.id, chat_id=chat_id, user_id=user_id, now=now
+        ),
         urgent=True,
     )
 
 
 def _approve(
-    task_id: str, confirm: bool, state: BotState, now: datetime, *, actor: str
+    task_id: str,
+    confirm: bool,
+    state: BotState,
+    now: datetime,
+    *,
+    actor: str,
+    chat_id: int,
+    user_id: int,
 ) -> Outgoing:
     task = _find(task_id)
     if task is None:
         return Outgoing("No task with that id.", urgent=True)
     if task.frontmatter.approval == "auto" and not is_high_risk(task):
-        return _card(task, "Policy already allows this task to run.", state)
+        return _card(
+            task,
+            "Policy already allows this task to run.",
+            state,
+            chat_id=chat_id,
+            user_id=user_id,
+            now=now,
+        )
     if is_high_risk(task):
         if confirm:
             reply = _try_confirm(
@@ -448,6 +575,8 @@ def _approve(
                     "Nothing to confirm. Approve first. The task is unchanged."
                 ),
                 actor=actor,
+                user_id=user_id,
+                chat_id=chat_id,
             )
             assert reply is not None
             return reply
@@ -457,11 +586,23 @@ def _approve(
             now,
             "High-risk approval. Send the same command again with "
             "'confirm', or tap Confirm. The task is unchanged.",
+            chat_id=chat_id,
+            user_id=user_id,
         )
-    return _commit_approve(task, state, actor=actor)
+    return _commit_approve(
+        task, state, actor=actor, chat_id=chat_id, user_id=user_id, now=now
+    )
 
 
-def _commit_approve(task: TaskFile, state: BotState, *, actor: str) -> Outgoing:
+def _commit_approve(
+    task: TaskFile,
+    state: BotState,
+    *,
+    actor: str,
+    chat_id: int,
+    user_id: int,
+    now: datetime,
+) -> Outgoing:
     _clear_pending(state, task.frontmatter.id)
     updated = approve_task(task.frontmatter.id, actor=actor, channel="telegram")
     if updated is None:
@@ -471,15 +612,34 @@ def _commit_approve(task: TaskFile, state: BotState, *, actor: str) -> Outgoing:
             "Approval recorded for a confidential task. "
             "It stays on this machine until the daemon or the CLI runs it."
         )
-        return Outgoing(text, buttons=_buttons_for(updated, state), urgent=True)
+        return Outgoing(
+            text,
+            buttons=_buttons_for(
+                updated, state, chat_id=chat_id, user_id=user_id, now=now
+            ),
+            urgent=True,
+        )
     reason = task_blocked_by_policy(updated, list_work_tasks())
     text = f"Approved {updated.frontmatter.id}. Status: {updated.frontmatter.status}."
     if reason:
         text += f"\nStill blocked: {reason}"
-    return Outgoing(text, buttons=_buttons_for(updated, state), urgent=True)
+    return Outgoing(
+        text,
+        buttons=_buttons_for(updated, state, chat_id=chat_id, user_id=user_id, now=now),
+        urgent=True,
+    )
 
 
-def _reject(task_id: str, reason: str, state: BotState, *, actor: str) -> Outgoing:
+def _reject(
+    task_id: str,
+    reason: str,
+    state: BotState,
+    *,
+    actor: str,
+    chat_id: int,
+    user_id: int,
+    now: datetime,
+) -> Outgoing:
     task = _find(task_id)
     if task is None:
         return Outgoing("No task with that id.", urgent=True)
@@ -491,13 +651,22 @@ def _reject(task_id: str, reason: str, state: BotState, *, actor: str) -> Outgoi
     if task_is_confidential(updated):
         return Outgoing(
             "Rejected a confidential task. Status: blocked.",
-            buttons=_buttons_for(updated, state),
+            buttons=_buttons_for(
+                updated, state, chat_id=chat_id, user_id=user_id, now=now
+            ),
             urgent=True,
         )
-    return _card(updated, "Rejected.", state)
+    return _card(updated, "Rejected.", state, chat_id=chat_id, user_id=user_id, now=now)
 
 
-def _retry(task_id: str, state: BotState) -> Outgoing:
+def _retry(
+    task_id: str,
+    state: BotState,
+    *,
+    chat_id: int,
+    user_id: int,
+    now: datetime,
+) -> Outgoing:
     task = _find(task_id)
     if task is None:
         return Outgoing("No task with that id.", urgent=True)
@@ -516,31 +685,63 @@ def _retry(task_id: str, state: BotState) -> Outgoing:
     if confidential:
         return Outgoing(
             "Confidential task queued again.",
-            buttons=_buttons_for(updated, state),
+            buttons=_buttons_for(
+                updated, state, chat_id=chat_id, user_id=user_id, now=now
+            ),
             urgent=True,
         )
-    return _card(updated, "Queued again.", state)
+    return _card(
+        updated, "Queued again.", state, chat_id=chat_id, user_id=user_id, now=now
+    )
 
 
 def _dispatch(
-    intent: Intent, state: BotState, now: datetime, *, actor: str
+    intent: Intent,
+    state: BotState,
+    now: datetime,
+    *,
+    actor: str,
+    chat_id: int,
+    user_id: int,
 ) -> list[Outgoing]:
     if intent.kind == "help":
         return [_help()]
     if intent.kind == "new":
-        return [_create(intent.text, state)]
+        return [_create(intent.text, state, chat_id=chat_id, user_id=user_id, now=now)]
     if intent.kind == "list":
-        return _list(state)
+        return _list(state, chat_id=chat_id, user_id=user_id, now=now)
     if intent.kind == "briefing":
         return [Outgoing(briefing_text(), urgent=True)]
     if intent.kind == "show":
-        return [_show(intent.task_id, state)]
+        return [_show(intent.task_id, state, chat_id=chat_id, user_id=user_id, now=now)]
     if intent.kind == "approve":
-        return [_approve(intent.task_id, intent.confirm, state, now, actor=actor)]
+        return [
+            _approve(
+                intent.task_id,
+                intent.confirm,
+                state,
+                now,
+                actor=actor,
+                chat_id=chat_id,
+                user_id=user_id,
+            )
+        ]
     if intent.kind == "reject":
-        return [_reject(intent.task_id, intent.reason, state, actor=actor)]
+        return [
+            _reject(
+                intent.task_id,
+                intent.reason,
+                state,
+                actor=actor,
+                chat_id=chat_id,
+                user_id=user_id,
+                now=now,
+            )
+        ]
     if intent.kind == "retry":
-        return [_retry(intent.task_id, state)]
+        return [
+            _retry(intent.task_id, state, chat_id=chat_id, user_id=user_id, now=now)
+        ]
     return [_help()]
 
 
@@ -576,9 +777,20 @@ def handle_text(
             intent = Intent("help")
     state = load_state()
     prune_expired_pending(state, moment)
-    replies = _dispatch(intent, state, moment, actor=telegram_actor(user_id))
+    prune_expired_tokens(state, moment)
+    replies = _dispatch(
+        intent,
+        state,
+        moment,
+        actor=telegram_actor(user_id),
+        chat_id=chat_id,
+        user_id=user_id,
+    )
     save_state(state)
     return [_guard(reply, settings) for reply in replies]
+
+
+_EXPIRED_BUTTON = "That button expired. Send /tasks."
 
 
 def handle_callback(
@@ -599,13 +811,21 @@ def handle_callback(
     action, token = match.group(1), match.group(2)
     state = load_state()
     prune_expired_pending(state, moment)
-    task_id = state.tokens.get(token)
+    prune_expired_tokens(state, moment)
+    entry: CallbackToken | None = state.tokens.get(token)
     actor = telegram_actor(user_id)
-    if not task_id:
+    if entry is None:
         save_state(state)
-        return [
-            _guard(Outgoing("That button expired. Send /tasks.", urgent=True), settings)
-        ]
+        return [_guard(Outgoing(_EXPIRED_BUTTON, urgent=True), settings)]
+    # Wrong chat/user: fail closed without mutating the rightful owner's token.
+    if not callback_token_matches(entry, chat_id=chat_id, user_id=user_id):
+        save_state(state)
+        return [_guard(Outgoing(_EXPIRED_BUTTON, urgent=True), settings)]
+    if callback_token_expired(entry, moment):
+        del state.tokens[token]
+        save_state(state)
+        return [_guard(Outgoing(_EXPIRED_BUTTON, urgent=True), settings)]
+    task_id = entry.task_id
     task = _find(task_id)
     if task is None:
         save_state(state)
@@ -616,10 +836,19 @@ def handle_callback(
     if action == "x":
         key = _pending_key(task_id)
         pending = state.pending.get(key)
+        if (
+            pending is not None
+            and pending.action == "approve"
+            and not pending_owned_by(pending, user_id)
+        ):
+            # Do not clear another user's pending Confirm.
+            save_state(state)
+            return [_guard(Outgoing(_EXPIRED_BUTTON, urgent=True), settings)]
         had_current = (
             pending is not None
             and pending.action == "approve"
             and pending_is_current(pending, moment)
+            and pending_owned_by(pending, user_id)
         )
         _clear_pending(state, task_id)
         save_state(state)
@@ -630,13 +859,37 @@ def handle_callback(
         return [_guard(Outgoing(message, urgent=True), settings)]
 
     if action == "a":
-        reply = _callback_approve(task, state, moment, confirmed=False, actor=actor)
+        reply = _callback_approve(
+            task,
+            state,
+            moment,
+            confirmed=False,
+            actor=actor,
+            chat_id=chat_id,
+            user_id=user_id,
+        )
     elif action == "c":
-        reply = _callback_approve(task, state, moment, confirmed=True, actor=actor)
+        reply = _callback_approve(
+            task,
+            state,
+            moment,
+            confirmed=True,
+            actor=actor,
+            chat_id=chat_id,
+            user_id=user_id,
+        )
     elif action == "r":
-        reply = _reject(task_id, "", state, actor=actor)
+        reply = _reject(
+            task_id,
+            "",
+            state,
+            actor=actor,
+            chat_id=chat_id,
+            user_id=user_id,
+            now=moment,
+        )
     elif action == "y":
-        reply = _retry(task_id, state)
+        reply = _retry(task_id, state, chat_id=chat_id, user_id=user_id, now=moment)
     else:
         reply = Outgoing("That button is not valid.", urgent=True)
     save_state(state)
@@ -650,9 +903,18 @@ def _callback_approve(
     *,
     confirmed: bool,
     actor: str,
+    chat_id: int,
+    user_id: int,
 ) -> Outgoing:
     if task.frontmatter.approval == "auto" and not is_high_risk(task):
-        return _card(task, "Policy already allows this task to run.", state)
+        return _card(
+            task,
+            "Policy already allows this task to run.",
+            state,
+            chat_id=chat_id,
+            user_id=user_id,
+            now=now,
+        )
     if is_high_risk(task):
         if confirmed:
             reply = _try_confirm(
@@ -663,6 +925,8 @@ def _callback_approve(
                     "Nothing to confirm. Tap Approve first. The task is unchanged."
                 ),
                 actor=actor,
+                user_id=user_id,
+                chat_id=chat_id,
             )
             assert reply is not None
             return reply
@@ -671,6 +935,8 @@ def _callback_approve(
             state,
             now,
             "High-risk approval. Tap Confirm to approve. The task is unchanged.",
+            chat_id=chat_id,
+            user_id=user_id,
         )
     # Normal (non-high-risk) tasks approve on the first Approve tap. A lone
     # Confirm with no pending high-risk step is a safe no-op.
@@ -679,7 +945,9 @@ def _callback_approve(
             "Nothing to confirm. The task is unchanged.",
             urgent=True,
         )
-    return _commit_approve(task, state, actor=actor)
+    return _commit_approve(
+        task, state, actor=actor, chat_id=chat_id, user_id=user_id, now=now
+    )
 
 
 def hold_outgoing(

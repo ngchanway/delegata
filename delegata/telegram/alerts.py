@@ -19,7 +19,14 @@ from typing import Any
 from .. import notify
 from ..tasks import find_task_by_id
 from ..types import TaskFile
-from .config import BotState, load_settings, load_state, save_state, target_chat_ids
+from .config import (
+    BotState,
+    load_settings,
+    load_state,
+    save_state,
+    target_chat_ids,
+    user_id_for_chat,
+)
 from .log import log_event
 from .redact import redact_text, task_is_confidential
 from .service import Button, Outgoing, _clip, _guard, _token_for
@@ -117,7 +124,9 @@ def render_digest(
     items: list[tuple[notify.Event, TaskFile | None]],
     state: BotState,
     *,
+    chat_id: int,
     settings=None,
+    now: datetime | None = None,
 ) -> Outgoing:
     """One message for the alerts due now, with Approve/Reject for waiting tasks.
 
@@ -125,8 +134,12 @@ def render_digest(
     already blocked; reopen then approve). A single alert reads as a plain
     message. Several become a numbered digest and the buttons say which line
     they act on, so a button never reveals a task id.
+
+    Callback tokens are scoped to ``chat_id`` (and the remembered user when
+    known) so another allow-listed chat cannot reuse the same button.
     """
     settings = settings or load_settings()
+    owner_id = user_id_for_chat(state, chat_id)
     numbered = len(items) > 1
     lines: list[str] = []
     buttons: list[list[Button]] = []
@@ -139,7 +152,13 @@ def render_digest(
         if len(buttons) >= MAX_APPROVAL_BUTTONS:
             skipped_buttons += 1
             continue
-        token = _token_for(state, task.frontmatter.id)
+        token = _token_for(
+            state,
+            task.frontmatter.id,
+            chat_id=chat_id,
+            user_id=owner_id,
+            now=now,
+        )
         suffix = f" {index}" if numbered else ""
         buttons.append(
             [
@@ -230,7 +249,9 @@ async def deliver_outbox(
         # Load, build buttons and save in one synchronous step: other bot
         # handlers share this state file and may run while we await the send.
         state = load_state()
-        outgoing = render_digest(todo, state, settings=settings)
+        outgoing = render_digest(
+            todo, state, chat_id=chat_id, settings=settings, now=now
+        )
         save_state(state)
         await throttle.wait(chat_id)
         try:

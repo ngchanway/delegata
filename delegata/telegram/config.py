@@ -6,7 +6,7 @@ import json
 import os
 import secrets
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import yaml
@@ -19,6 +19,10 @@ DEFAULT_BRIEFING_TIME = "08:00"
 DEFAULT_QUIET_START = "23:00"
 DEFAULT_QUIET_END = "07:00"
 CONFIRM_TTL = timedelta(minutes=15)
+# Match the 24 h approval timeout and outlast 23:00–07:00 quiet hours.
+CALLBACK_TOKEN_TTL = timedelta(hours=24)
+MAX_CALLBACK_TOKENS = 500
+_VALID_PENDING_ACTIONS = frozenset({"approve"})
 
 
 @dataclass
@@ -44,6 +48,18 @@ class PendingConfirm:
     until: str
     # Empty fingerprint = legacy/invalid. Confirm must refuse these.
     fingerprint: str = ""
+    # Owner who started the high-risk Confirm step. None = legacy unscoped.
+    user_id: int | None = None
+
+
+@dataclass
+class CallbackToken:
+    """Inline-button token scoped to the chat (and user) that minted it."""
+
+    task_id: str
+    chat_id: int
+    created_at: str
+    user_id: int | None = None
 
 
 @dataclass
@@ -58,7 +74,7 @@ class HeldMessage:
 
 @dataclass
 class BotState:
-    tokens: dict[str, str] = field(default_factory=dict)
+    tokens: dict[str, CallbackToken] = field(default_factory=dict)
     pending: dict[str, PendingConfirm] = field(default_factory=dict)
     chats: dict[str, int] = field(default_factory=dict)
     last_briefing_date: str | None = None
@@ -247,7 +263,152 @@ def _as_int(value: object) -> int:
         return 0
 
 
+def _optional_positive_int(value: object) -> int | None:
+    if value is None or value == "":
+        return None
+    try:
+        number = int(value) if isinstance(value, (int, str)) else 0
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
+
+
+def _parse_iso(value: str) -> datetime | None:
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def _aware(moment: datetime, fallback: datetime) -> datetime:
+    if moment.tzinfo is None:
+        return moment.replace(tzinfo=fallback.tzinfo or UTC)
+    return moment
+
+
+def _pending_from_raw(value: object) -> PendingConfirm | None:
+    """Parse one pending record. Returns None for malformed or legacy entries."""
+    if not isinstance(value, dict):
+        return None
+    action = str(value.get("action") or "").strip()
+    until = str(value.get("until") or "").strip()
+    fingerprint = str(value.get("fingerprint") or "").strip()
+    if action not in _VALID_PENDING_ACTIONS:
+        return None
+    if not fingerprint:
+        return None
+    if _parse_iso(until) is None:
+        return None
+    user_id = _optional_positive_int(value.get("user_id"))
+    # Unscoped legacy confirms are invalid after upgrade (fail closed).
+    if user_id is None:
+        return None
+    return PendingConfirm(
+        action=action,
+        until=until,
+        fingerprint=fingerprint,
+        user_id=user_id,
+    )
+
+
+def _token_from_raw(value: object) -> CallbackToken | None:
+    """Parse one callback token. Legacy string-only values are invalid."""
+    if not isinstance(value, dict):
+        return None
+    task_id = str(value.get("task_id") or "").strip()
+    created_at = str(value.get("created_at") or "").strip()
+    chat_id = _optional_positive_int(value.get("chat_id"))
+    if not task_id or chat_id is None or _parse_iso(created_at) is None:
+        return None
+    return CallbackToken(
+        task_id=task_id,
+        chat_id=chat_id,
+        created_at=created_at,
+        user_id=_optional_positive_int(value.get("user_id")),
+    )
+
+
+def callback_token_expired(entry: CallbackToken, now: datetime) -> bool:
+    created = _parse_iso(entry.created_at)
+    if created is None:
+        return True
+    created = _aware(created, now)
+    return now - created > CALLBACK_TOKEN_TTL
+
+
+def callback_token_matches(entry: CallbackToken, *, chat_id: int, user_id: int) -> bool:
+    """True when the caller owns this token. Fail closed on chat/user mismatch."""
+    if entry.chat_id != chat_id:
+        return False
+    if entry.user_id is not None and entry.user_id != user_id:
+        return False
+    return True
+
+
+def _token_sort_key(item: tuple[str, CallbackToken]) -> str:
+    return item[1].created_at
+
+
+def cap_callback_tokens(state: BotState) -> bool:
+    """Keep at most MAX_CALLBACK_TOKENS newest entries. Returns True if trimmed."""
+    if len(state.tokens) <= MAX_CALLBACK_TOKENS:
+        return False
+    ordered = sorted(state.tokens.items(), key=_token_sort_key, reverse=True)
+    keep = dict(ordered[:MAX_CALLBACK_TOKENS])
+    changed = keep != state.tokens
+    state.tokens = keep
+    return changed
+
+
+def prune_expired_tokens(state: BotState, now: datetime) -> bool:
+    """Drop expired callback tokens. Returns True if anything changed."""
+    expired = [
+        key for key, entry in state.tokens.items() if callback_token_expired(entry, now)
+    ]
+    for key in expired:
+        del state.tokens[key]
+    capped = cap_callback_tokens(state)
+    return bool(expired) or capped
+
+
+def make_callback_token(
+    task_id: str,
+    *,
+    chat_id: int,
+    user_id: int | None = None,
+    created_at: datetime | str | None = None,
+) -> CallbackToken:
+    """Build a scoped callback token (handy for tests and minting)."""
+    if isinstance(created_at, datetime):
+        stamp = created_at.isoformat()
+    elif isinstance(created_at, str) and created_at.strip():
+        stamp = created_at.strip()
+    else:
+        stamp = datetime.now(tz=UTC).isoformat()
+    return CallbackToken(
+        task_id=task_id,
+        chat_id=chat_id,
+        created_at=stamp,
+        user_id=user_id,
+    )
+
+
+def user_id_for_chat(state: BotState, chat_id: int) -> int | None:
+    """Reverse-lookup the allow-listed user remembered for this private chat."""
+    for key, value in state.chats.items():
+        if value == chat_id:
+            try:
+                return int(key)
+            except (TypeError, ValueError):
+                continue
+    return None
+
+
 def load_state() -> BotState:
+    """Load bot state. Malformed/legacy pending and tokens are pruned in memory.
+
+    This path never writes to disk; the next ``save_state`` persists the tidy view.
+    """
     path = state_path()
     if not path.is_file():
         return BotState()
@@ -257,16 +418,18 @@ def load_state() -> BotState:
         return BotState()
     if not isinstance(loaded, dict):
         return BotState()
+
+    now = datetime.now(tz=UTC)
     pending: dict[str, PendingConfirm] = {}
     raw_pending = loaded.get("pending") or {}
     if isinstance(raw_pending, dict):
         for key, value in raw_pending.items():
-            if isinstance(value, dict) and value.get("action") and value.get("until"):
-                pending[str(key)] = PendingConfirm(
-                    action=str(value["action"]),
-                    until=str(value["until"]),
-                    fingerprint=str(value.get("fingerprint") or ""),
-                )
+            # Malformed / legacy only. Time-based expiry is prune_expired_pending.
+            parsed = _pending_from_raw(value)
+            if parsed is None:
+                continue
+            pending[str(key)] = parsed
+
     held: list[HeldMessage] = []
     for item in loaded.get("held") or []:
         if not isinstance(item, dict):
@@ -287,13 +450,18 @@ def load_state() -> BotState:
                 attempts=_as_int(item.get("attempts")),
             )
         )
-    tokens: dict[str, str] = {}
+
+    tokens: dict[str, CallbackToken] = {}
     raw_tokens = loaded.get("tokens") or {}
     if isinstance(raw_tokens, dict):
         for key, value in raw_tokens.items():
-            if isinstance(value, (dict, list)) or value is None:
+            # Legacy unscoped string-only tokens are invalid after upgrade.
+            parsed = _token_from_raw(value)
+            if parsed is None:
                 continue
-            tokens[str(key)] = str(value)
+            if callback_token_expired(parsed, now):
+                continue
+            tokens[str(key)] = parsed
 
     chats: dict[str, int] = {}
     raw_chats = loaded.get("chats") or {}
@@ -305,25 +473,36 @@ def load_state() -> BotState:
                 continue
 
     last = loaded.get("last_briefing_date")
-    return BotState(
+    state = BotState(
         tokens=tokens,
         pending=pending,
         chats=chats,
         last_briefing_date=str(last) if last else None,
         held=held,
     )
+    cap_callback_tokens(state)
+    return state
 
 
 def save_state(state: BotState) -> None:
     path = state_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
-        "tokens": state.tokens,
+        "tokens": {
+            key: {
+                "task_id": entry.task_id,
+                "chat_id": entry.chat_id,
+                "created_at": entry.created_at,
+                "user_id": entry.user_id,
+            }
+            for key, entry in state.tokens.items()
+        },
         "pending": {
             key: {
                 "action": item.action,
                 "until": item.until,
                 "fingerprint": item.fingerprint,
+                "user_id": item.user_id,
             }
             for key, item in state.pending.items()
         },
@@ -347,12 +526,10 @@ def save_state(state: BotState) -> None:
 
 def pending_until_current(item: PendingConfirm, now: datetime) -> bool:
     """True when the deadline has not passed. Ignores fingerprint."""
-    try:
-        until = datetime.fromisoformat(item.until)
-    except ValueError:
+    until = _parse_iso(item.until)
+    if until is None:
         return False
-    if until.tzinfo is None:
-        until = until.replace(tzinfo=now.tzinfo)
+    until = _aware(until, now)
     return now <= until
 
 
@@ -364,6 +541,15 @@ def pending_is_current(item: PendingConfirm, now: datetime) -> bool:
     if not item.fingerprint:
         return False
     return pending_until_current(item, now)
+
+
+def pending_owned_by(item: PendingConfirm, user_id: int) -> bool:
+    """True when this user may act on the pending Confirm step."""
+    if item.user_id is None:
+        # Unscoped legacy records are never confirmable after the fingerprint
+        # prune; still refuse ownership fail-closed if one slipped through.
+        return False
+    return item.user_id == user_id
 
 
 def prune_expired_pending(state: BotState, now: datetime) -> bool:
