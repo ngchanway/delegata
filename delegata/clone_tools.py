@@ -375,7 +375,9 @@ async def _run_task(args: dict[str, Any], ctx: ToolContext) -> str:
 
 
 def _approve_task(args: dict[str, Any], ctx: ToolContext) -> str:
-    task = approve_task(args["task_id"])
+    from .approvals import default_cli_actor
+
+    task = approve_task(args["task_id"], actor=default_cli_actor(), channel="clone")
     if not task:
         return _json({"error": f"Task not found: {args['task_id']}"})
     return _json(
@@ -474,7 +476,14 @@ def _label_turn(args: dict[str, Any], ctx: ToolContext) -> str:
         )
     )
     if verdict == "bad" and args.get("task_id"):
-        reject_task(args["task_id"], reason or "user rejected")
+        from .approvals import default_cli_actor
+
+        reject_task(
+            args["task_id"],
+            reason or "user rejected",
+            actor=default_cli_actor(),
+            channel="clone",
+        )
     return _json({"ok": True, "verdict": verdict})
 
 

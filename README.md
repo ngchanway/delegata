@@ -68,12 +68,13 @@ uv run delegata                  # talk to the clone
 uv run delegata chat --resume
 uv run delegata briefing
 uv run delegata approve <task-id>
+uv run delegata audit            # approval / rejection history
 uv run delegata run --task <task-id>
 uv run delegata task done <task-id> --note "Looks good"
 uv run delegata doctor
 ```
 
-Ops tasks, and any task whose text matches an external-action keyword or a sandbox denied pattern, stay blocked until you approve them. The daemon skips those tasks. See [docs/daemon.md](docs/daemon.md) for launchd and systemd.
+Ops tasks, and any task whose text matches an external-action keyword or a sandbox denied pattern, stay blocked until you approve them. The daemon skips those tasks. Approve and reject decisions (CLI, Telegram, and the clone) are appended to `$DELEGATA_HOME/approvals.jsonl` for audit. See [docs/daemon.md](docs/daemon.md) for launchd and systemd.
 
 ## Telegram (phone)
 

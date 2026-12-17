@@ -48,6 +48,7 @@ uv run basedpyright
 | `delegata/tasks.py`, `delegata/markdown.py` | Task file CRUD and frontmatter parsing |
 | `delegata/run.py`, `delegata/daemon.py` | Task execution and the polling daemon |
 | `delegata/policy.py`, `delegata/sandbox.py` | Approval inference, blocking rules, sandbox checks |
+| `delegata/approvals.py` | Append-only approval/rejection audit log (`$DELEGATA_HOME/approvals.jsonl`); shared task fingerprint |
 | `delegata/engines/` | Engine adapters (`delegata/engines/base.py` contract; claude, codex, gemini, local) and model selection |
 | `delegata/notify.py` | Durable alert outbox for failed runs and waiting approvals; the Telegram bot (`delegata/telegram/alerts.py`) is the only sender |
 | `delegata/integrations.py` | Draft-only adapters (write files under `drafts/`) |

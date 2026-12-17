@@ -11,7 +11,7 @@ Delegata is a local, markdown-first Python CLI. A lead agent plans work and dele
 
 Home is chosen in this order: the `DELEGATA_HOME` environment variable, then `home:` in `$XDG_CONFIG_HOME/delegata/config.yaml` (`XDG_CONFIG_HOME` defaults to `~/.config`), then `~/.delegata`. `delegata init` creates the directory from the shipped examples. Do not point it inside the checkout.
 
-**State (home only):** `inbox/`, `work/`, `runs/`, `sessions/`, `traces/`, `drafts/`, `memory/`, `improvements/`, `logs/`, and `.env`.
+**State (home only):** `inbox/`, `work/`, `runs/`, `sessions/`, `traces/`, `drafts/`, `memory/`, `improvements/`, `logs/`, `approvals.jsonl` (append-only approve/reject audit), `notifications/` (alert outbox), and `.env`.
 
 **Layered (repo default, home file wins):** `agents/`, `skills/`, `policies/`, `evals/`, `projects/`. A same-named relative path in home replaces the repo file. Extra files in home are added. `delegata/paths.py` (`PATHS`) is the only place that resolves these paths.
 
@@ -41,8 +41,8 @@ Credentials resolve keyring, then `$DELEGATA_HOME/.env`, then the shell environm
 - **capture_to_inbox()** - Create markdown files from text; resolve project tags via registry
 - **triage_inbox()** - Infer type/agent/approval, fill `repo` from registry, move to work/
 - **find_next_queued_task()** - Dependency-aware queue (priority: high > normal > low)
-- **approve_task()** - Override approval gate (`approval` → `auto`; sets sticky `gated: true` when leaving `required`)
-- **complete_task() / reject_task() / reopen_task()** - Review workflow (CLI: `delegata task done|reject|reopen`). `reject_task()` restores `approval: required` when the task is already required, marked `gated`, or still policy-gated, so a later reopen cannot run a previously gated task without a fresh Approve.
+- **approve_task()** - Override approval gate (`approval` → `auto`; sets sticky `gated: true` when leaving `required`); appends a metadata-only audit record via `delegata/approvals.py`
+- **complete_task() / reject_task() / reopen_task()** - Review workflow (CLI: `delegata task done|reject|reopen`). `reject_task()` restores `approval: required` when the task is already required, marked `gated`, or still policy-gated, so a later reopen cannot run a previously gated task without a fresh Approve. Reject also appends an audit record (reason omitted when the task is confidential).
 
 ### 2. Execution (`delegata/run.py`)
 - **prepare_run()** - Resolve task, agent, prompt, engine selection into a `RunContext`
@@ -82,10 +82,13 @@ Credentials resolve keyring, then `$DELEGATA_HOME/.env`, then the shell environm
 - **Capability suite** — live LLM critic vs hand-labelled references; multi-trial (`pass@k` / `pass^k`) with a hard USD cost cap; weekly non-blocking workflow. Details: [evals.md](evals.md).
 
 ### 8. CLI (`delegata/cli/`)
-- `main.py` registers commands from `commands/` modules: init, chat, tasks, run, plan, agents, engines, config, policy, projects, doctor, observe (stats/runs/briefing), daemon, telegram, eval, traces, improve
+- `main.py` registers commands from `commands/` modules: init, chat, tasks, run, plan, agents, engines, config, policy, projects, doctor, observe (stats/runs/briefing/audit), daemon, telegram, eval, traces, improve
 
 ### 9. Telegram (`delegata/telegram/`)
-- Long-polling bot (`delegata telegram start`); token and allow-list in `$DELEGATA_HOME`. Task actions call the same `tasks.py` / `policy.py` paths as the CLI.
+- Long-polling bot (`delegata telegram start`); token and allow-list in `$DELEGATA_HOME`. Task actions call the same `tasks.py` / `policy.py` paths as the CLI. Approve/reject pass `telegram:<user_id>` into the shared audit log.
+
+### 9b. Approval audit (`delegata/approvals.py`)
+- Append-only `$DELEGATA_HOME/approvals.jsonl` records who approved or rejected, when (UTC), channel (`cli` / `telegram` / `clone`), task id, and the canonical task fingerprint (same hash Telegram uses for Confirm). No task bodies or secrets. CLI: `delegata audit`; briefing includes a short recent-decisions summary.
 
 ## Data Flow
 
@@ -175,7 +178,7 @@ Tasks with `depends_on: [id1, id2]`:
 - Destructive operations
 - Tasks matching external-action keywords or sandbox denied patterns
 
-Override: `uv run delegata approve <task-id>` changes approval → auto and sets sticky `gated: true` when the task was required. Rejecting restores `approval: required` when the task is already required, marked `gated`, or still policy-gated (`infer_approval`), so Approve then Reject then Retry cannot skip an explicit or inferred gate.
+Override: `uv run delegata approve <task-id>` changes approval → auto and sets sticky `gated: true` when the task was required. Rejecting restores `approval: required` when the task is already required, marked `gated`, or still policy-gated (`infer_approval`), so Approve then Reject then Retry cannot skip an explicit or inferred gate. Each decision is appended to `$DELEGATA_HOME/approvals.jsonl` (`delegata audit`).
 
 ## Extension Points
 
