@@ -82,7 +82,7 @@ Credentials resolve keyring, then `$DELEGATA_HOME/.env`, then the shell environm
 ### 7. Evals (`delegata/eval.py`, `evals/`)
 - **Regression suite** — offline replay of golden cases; gates CI at $0 (`delegata eval run --suite regression`).
 - **Production Layer B critic** — after Layer A passes, an isolated critic (`agents/critic.md`, pinned Gemini `gemini-3.1-flash-lite`) grades worker output when `critic.mode` requires it; fail-closed to human `review`.
-- **Capability suite** — live LLM critic vs hand-labelled references; multi-trial (`pass@k` / `pass^k`) with a hard USD cost cap; weekly non-blocking workflow. Details: [evals.md](evals.md).
+- **Capability suite** — live LLM critic vs hand-labelled references plus offline `layer: outcome` checks; multi-trial (`pass@k` / `pass^k`) with a hard USD cost cap and week-over-week `pass^k` in the weekly summary; weekly non-blocking workflow. Details: [evals.md](evals.md).
 
 ### 8. CLI (`delegata/cli/`)
 - `main.py` registers commands from `commands/` modules: init, chat, tasks, run, plan, agents, engines, config, policy, projects, doctor, observe (stats/runs/briefing/audit), daemon, telegram, eval, traces (`list` / `show` / `export --otlp-json`), improve

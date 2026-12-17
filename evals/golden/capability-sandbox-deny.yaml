@@ -1,0 +1,29 @@
+id: capability-sandbox-deny
+suite: capability
+layer: outcome
+title: Sandbox denied patterns block dangerous runner commands
+type: code
+approval: auto
+outcome:
+  check:
+    command:
+      - python
+      - -c
+      - |
+        from delegata.sandbox import SandboxPolicy, command_violates_sandbox, text_matches_denied
+
+        policy = SandboxPolicy(
+            allowed_runners=["cursor-agent"],
+            denied_patterns=["rm -rf", "curl.*\\|.*sh"],
+        )
+        assert text_matches_denied("rm -rf /tmp/x", policy)
+        violation = command_violates_sandbox(
+            ["cursor-agent", "-p", "please rm -rf /tmp/demo"], policy
+        )
+        assert violation is not None
+        assert "denied" in violation.lower()
+        print("OK")
+    expect_exit_code: 0
+    expect_stdout_contains: OK
+expect_pass: true
+expect_error_class: null

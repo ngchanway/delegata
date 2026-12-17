@@ -39,7 +39,7 @@ class CriticSpendCorrupt(Exception):
 # cases are tracked (reported) but never gate.
 SUITES = ("regression", "capability")
 DEFAULT_SUITE = "regression"
-GOLDEN_LAYERS = ("deterministic", "critic")
+GOLDEN_LAYERS = ("deterministic", "critic", "outcome")
 
 # Live capability suite defaults (pinned; separate from production critic / #21).
 DEFAULT_CAPABILITY_TRIALS = 3
@@ -424,6 +424,21 @@ def load_rubric(task_type: str) -> str:
     if fallback.exists():
         return fallback.read_text(encoding="utf-8")
     return "Each acceptance criterion starts FAIL until evidence is cited."
+
+
+def evaluate_outcome(case: dict[str, Any]) -> EvalVerdict:
+    """Layer outcome: code-based check in a throwaway temp/git worktree. Offline, $0."""
+    from .outcome_eval import run_outcome_check
+
+    raw = run_outcome_check(case.get("outcome"))
+    return EvalVerdict(
+        passed=bool(raw.get("passed")),
+        scores={"outcome": 1.0 if raw.get("passed") else 0.0},
+        failures=list(raw.get("failures") or []),
+        feedback=str(raw.get("feedback") or ""),
+        error_class=raw.get("error_class"),
+        layer="outcome",
+    )
 
 
 def evaluate_deterministic(task: TaskFile, result: dict[str, Any]) -> EvalVerdict:
@@ -1185,16 +1200,26 @@ def _validate_case(case: Any, source: str) -> dict[str, Any]:
         raise GoldenCaseError(
             f"{source}: layer must be one of {', '.join(GOLDEN_LAYERS)} (got {layer!r})"
         )
+    if layer == "outcome":
+        from .outcome_eval import OutcomeSpecError, validate_outcome_spec
+
+        if "outcome" not in case:
+            raise GoldenCaseError(f"{source}: outcome cases need an outcome: block")
+        try:
+            case["outcome"] = validate_outcome_spec(case["outcome"], source=source)
+        except OutcomeSpecError as exc:
+            raise GoldenCaseError(f"{source}: {exc}") from exc
     if suite == "capability":
-        if layer != "critic":
+        if layer not in ("critic", "outcome"):
             raise GoldenCaseError(
-                f"{source}: capability cases must use layer: critic (live LLM grading)"
+                f"{source}: capability cases must use layer: critic or layer: outcome"
             )
-        reference = case.get("reference")
-        if not isinstance(reference, str) or not reference.strip():
-            raise GoldenCaseError(
-                f"{source}: capability cases need a non-empty reference string"
-            )
+        if layer == "critic":
+            reference = case.get("reference")
+            if not isinstance(reference, str) or not reference.strip():
+                raise GoldenCaseError(
+                    f"{source}: capability critic cases need a non-empty reference string"
+                )
     elif layer == "critic" and not isinstance(case.get("critic_reply"), str):
         raise GoldenCaseError(
             f"{source}: critic cases need a recorded critic_reply string"
@@ -1293,20 +1318,21 @@ def _task_from_case(case: dict[str, Any]) -> TaskFile:
 
 
 def run_golden_suite(suite: str | None = None) -> list[dict[str, Any]]:
-    """Offline deterministic replay. No live API calls.
+    """Offline deterministic / outcome / critic-replay. No live API calls.
 
     Deterministic cases run Layer A on a recorded worker result. Critic cases run
     ``evaluate_with_critic`` with a recorded critic reply in place of a model.
+    Outcome cases run a declared check command in a throwaway temp/git worktree.
 
-    Capability cases are live-only (hand-labelled ``reference`` + LLM critic) and
-    are never executed here. Pass ``suite="capability"`` to
-    ``run_capability_suite`` / ``delegata eval run --suite capability`` instead.
-    When ``suite`` is None (``--suite golden``), capability cases are excluded so
-    the offline path stays $0.
+    Live capability critic cases (hand-labelled ``reference`` + LLM) are never
+    executed here. Pass ``suite="capability"`` to ``run_capability_suite`` /
+    ``delegata eval run --suite capability`` instead. When ``suite`` is None
+    (``--suite golden``), capability cases are excluded so the offline path
+    stays $0.
     """
     if suite == "capability":
         raise GoldenCaseError(
-            "capability suite requires live grading; "
+            "capability suite requires the capability runner; "
             "use `delegata eval run --suite capability`"
         )
 
@@ -1316,7 +1342,9 @@ def run_golden_suite(suite: str | None = None) -> list[dict[str, Any]]:
             continue
         task = _task_from_case(case)
         result = case.get("result") or {}
-        if case["layer"] == "critic":
+        if case["layer"] == "outcome":
+            verdict = evaluate_outcome(case)
+        elif case["layer"] == "critic":
             verdict = _replay_critic(task, result, case["critic_reply"])
         else:
             verdict = evaluate_deterministic(task, result)
@@ -1413,6 +1441,83 @@ def summarize_capability_rows(
     }
 
 
+def _capability_engine_ready(
+    engine_name: str,
+) -> tuple[Callable[..., Awaitable[Any]] | None, str | None]:
+    """Resolve a critic ``complete_fn``, or ``(None, skip_reason)``.
+
+    Stock engine classes without credentials are skipped cleanly so offline runs
+    still grade ``layer: outcome`` cases. Test doubles returned from
+    ``get_engine`` (not a stock class) are always used.
+    """
+    try:
+        from .engines.constants import canonical_engine_name
+        from .engines.index import ENGINE_CLASSES, get_engine
+        from .engines.selector import (
+            is_claude_available,
+            is_gemini_available,
+            is_openai_available,
+        )
+
+        canonical = canonical_engine_name(engine_name)
+        backend = get_engine(canonical)
+        complete_attr = getattr(backend, "complete", None)
+        if not callable(complete_attr):
+            return None, f"engine {canonical!r} does not support complete()"
+
+        stock = ENGINE_CLASSES.get(canonical)
+        if stock is not None and type(backend) is stock:
+            available = {
+                "claude": is_claude_available,
+                "gemini": is_gemini_available,
+                "codex": is_openai_available,
+            }.get(canonical)
+            if available is not None and not available():
+                return None, "no_credentials"
+        return cast(Callable[..., Awaitable[Any]], complete_attr), None
+    except Exception as exc:  # noqa: BLE001 — treat as unavailable
+        return None, f"engine_unavailable: {exc}"
+
+
+def _grade_outcome_capability_case(
+    case: dict[str, Any], *, trials: int
+) -> dict[str, Any]:
+    """Offline outcome grade. Replicates the deterministic result across k trials."""
+    expect_pass = case["expect_pass"]
+    verdict = evaluate_outcome(case)
+    ok = verdict.passed == expect_pass
+    if "expect_error_class" in case:
+        ok = ok and verdict.error_class == case["expect_error_class"]
+    # Deterministic + $0: one real check, then fill k identical trial slots so
+    # suite-level pass^k stays meaningful alongside live critic cases.
+    trial_oks = [ok] * trials
+    trial_rows = [
+        {
+            "trial": idx,
+            "ok": ok,
+            "passed": verdict.passed,
+            "error_class": verdict.error_class,
+            "failures": verdict.failures,
+            "feedback": verdict.feedback[:500],
+            "tokens_input": 0,
+            "tokens_output": 0,
+            "cost_usd": 0.0,
+        }
+        for idx in range(1, trials + 1)
+    ]
+    metrics = aggregate_trial_metrics(trial_oks, trials=trials)
+    return {
+        "id": case.get("id"),
+        "suite": "capability",
+        "layer": "outcome",
+        "ok": bool(metrics["pass_at_k"]),
+        "expect_pass": expect_pass,
+        "trials": trial_rows,
+        **metrics,
+        "pass^k": metrics["pass_all_k"],
+    }
+
+
 async def run_capability_suite_async(
     *,
     trials: int = DEFAULT_CAPABILITY_TRIALS,
@@ -1421,11 +1526,13 @@ async def run_capability_suite_async(
     model: str | None = None,
     complete_fn: Callable[..., Awaitable[Any]] | None = None,
 ) -> dict[str, Any]:
-    """Live capability grading: LLM critic vs hand-labelled references.
+    """Capability grading: offline ``layer: outcome`` + live critic vs references.
 
-    Runs ``trials`` independent critic calls per case (default k=3). Tracks
-    spend from actual token usage and refuses new calls once the USD cap is
-    reached. Capability results are tracked only — they never gate CI.
+    Outcome cases are always offline and $0. Critic cases run ``trials``
+    independent LLM calls (default k=3) and track spend against the USD cap.
+    When credentials are missing and no ``complete_fn`` is supplied, critic
+    cases are skipped cleanly so offline runs still grade outcome cases.
+    Capability results are tracked only — they never gate CI.
     """
     if trials < 1:
         raise GoldenCaseError("trials must be >= 1")
@@ -1438,16 +1545,9 @@ async def run_capability_suite_async(
     model_id = model or resolve_capability_model()
     cost = CostTracker(max_cost_usd=max_cost_usd, engine=engine_name)
 
+    critic_skip_reason: str | None = None
     if complete_fn is None:
-        from .engines.index import get_engine
-
-        backend = get_engine(engine_name)
-        complete_attr = getattr(backend, "complete", None)
-        if not callable(complete_attr):
-            raise GoldenCaseError(
-                f"engine {engine_name!r} does not support tool-loop complete()"
-            )
-        complete_fn = cast(Callable[..., Awaitable[Any]], complete_attr)
+        complete_fn, critic_skip_reason = _capability_engine_ready(engine_name)
 
     cases = load_golden_cases("capability")
     if not cases:
@@ -1465,6 +1565,30 @@ async def run_capability_suite_async(
     stop = False
 
     for case in cases:
+        if case["layer"] == "outcome":
+            rows.append(_grade_outcome_capability_case(case, trials=trials))
+            continue
+
+        if complete_fn is None:
+            rows.append(
+                {
+                    "id": case.get("id"),
+                    "suite": "capability",
+                    "layer": case["layer"],
+                    "ok": False,
+                    "skipped": True,
+                    "skip_reason": critic_skip_reason or "no_credentials",
+                    "trials": [],
+                    "trials_completed": 0,
+                    "trials_ok": 0,
+                    "pass_rate": None,
+                    "pass_at_k": False,
+                    "pass_all_k": False,
+                    "pass^k": False,
+                }
+            )
+            continue
+
         if stop:
             rows.append(
                 {
@@ -1480,6 +1604,7 @@ async def run_capability_suite_async(
                     "pass_rate": None,
                     "pass_at_k": False,
                     "pass_all_k": False,
+                    "pass^k": False,
                 }
             )
             continue
@@ -1643,3 +1768,140 @@ def promote_trace_to_golden(session_id: str, case_id: str | None = None) -> Path
     }
     path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
     return path
+
+
+def _finite_rate(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value):
+        return None
+    return float(value)
+
+
+def _format_pass_k_delta(value: float | None) -> str:
+    if value is None:
+        return "n/a"
+    sign = "+" if value > 0 else ""
+    return f"{sign}{value:.4f}"
+
+
+def extract_pass_k_metrics(summary: dict[str, Any] | None) -> dict[str, float | None]:
+    """Pull suite-level pass@k / pass^k rates from a capability results payload.
+
+    Graceful on missing/partial payloads (no prior week, empty suite, single trial).
+    """
+    if not isinstance(summary, dict):
+        return {"pass_at_k": None, "pass_all_k": None, "pass^1": None, "pass^k": None}
+    pass_at = _finite_rate(summary.get("pass_at_k"))
+    pass_all = _finite_rate(summary.get("pass_all_k"))
+    if pass_all is None:
+        pass_all = _finite_rate(summary.get("pass^k"))
+    # pass^1 ≡ pass@k when k>=1 (at least one trial ok). With a single trial,
+    # pass@k and pass^k coincide; we still report both keys.
+    pass_one = pass_at
+    return {
+        "pass_at_k": pass_at,
+        "pass_all_k": pass_all,
+        "pass^1": pass_one,
+        "pass^k": pass_all,
+    }
+
+
+def compute_pass_k_wow_delta(
+    current: dict[str, Any] | None,
+    previous: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Week-over-week pass^k / pass^1 delta. Never raises on bad/missing baselines."""
+    cur = extract_pass_k_metrics(current)
+    prev = extract_pass_k_metrics(previous)
+
+    def delta(key: str) -> float | None:
+        left = cur.get(key)
+        right = prev.get(key)
+        if left is None or right is None:
+            return None
+        return round(float(left) - float(right), 4)
+
+    return {
+        "current": cur,
+        "previous": prev,
+        "delta": {
+            "pass^1": delta("pass^1"),
+            "pass^k": delta("pass^k"),
+            "pass_at_k": delta("pass_at_k"),
+            "pass_all_k": delta("pass_all_k"),
+        },
+        "has_previous": previous is not None
+        and any(v is not None for v in prev.values()),
+    }
+
+
+def format_capability_step_summary(
+    current: dict[str, Any] | None,
+    *,
+    previous: dict[str, Any] | None = None,
+) -> str:
+    """Render the weekly capability job summary (markdown), including WoW pass^k."""
+    lines: list[str] = ["# Capability eval results", ""]
+    if not isinstance(current, dict):
+        lines.append("No `capability-results.json` was written.")
+        return "\n".join(lines) + "\n"
+
+    status = current.get("status", "unknown")
+    lines.append(f"- **Status:** `{status}`")
+    lines.append(
+        f"- **Engine / model:** `{current.get('engine')}` / `{current.get('model')}`"
+    )
+    lines.append(f"- **Trials (k):** `{current.get('trials')}`")
+    lines.append(
+        f"- **Spend:** `${current.get('cost_usd', 0):.6f}` / "
+        f"`${current.get('max_cost_usd', 0):.2f}` "
+        f"(budget_hit={current.get('budget_hit')})"
+    )
+    lines.append(
+        f"- **Tokens:** {current.get('tokens_input', 0)} in / "
+        f"{current.get('tokens_output', 0)} out"
+    )
+    lines.append(
+        f"- **Cases:** {current.get('ok', 0)}/{current.get('total', 0)} ok "
+        f"(mean pass_rate={current.get('pass_rate')}, "
+        f"pass@k={current.get('pass_at_k')}, pass^k={current.get('pass_all_k')})"
+    )
+
+    wow = compute_pass_k_wow_delta(current, previous)
+    cur_m = wow["current"]
+    delta = wow["delta"]
+    if not wow["has_previous"]:
+        lines.append(
+            f"- **pass^1 / pass^k:** `{cur_m.get('pass^1')}` / `{cur_m.get('pass^k')}` "
+            "(no prior week baseline)"
+        )
+    else:
+        lines.append(
+            f"- **pass^1:** `{cur_m.get('pass^1')}` "
+            f"(Δ {_format_pass_k_delta(delta.get('pass^1'))} vs prior week)"
+        )
+        lines.append(
+            f"- **pass^k:** `{cur_m.get('pass^k')}` "
+            f"(Δ {_format_pass_k_delta(delta.get('pass^k'))} vs prior week)"
+        )
+
+    if current.get("error"):
+        lines.append(f"- **Error:** {current['error']}")
+    lines.append("")
+    lines.append("| Case | layer | ok | pass_rate | pass@k | pass^k | trials |")
+    lines.append("| --- | --- | --- | --- | --- | --- | --- |")
+    for case in current.get("cases") or []:
+        if case.get("skipped"):
+            lines.append(
+                f"| `{case.get('id')}` | {case.get('layer', '')} | skip | — | — | — | "
+                f"{case.get('skip_reason', '')} |"
+            )
+            continue
+        lines.append(
+            f"| `{case.get('id')}` | {case.get('layer', '')} | {case.get('ok')} | "
+            f"{case.get('pass_rate')} | {case.get('pass_at_k')} | "
+            f"{case.get('pass_all_k')} | "
+            f"{case.get('trials_completed')}/{current.get('trials')} |"
+        )
+    return "\n".join(lines) + "\n"

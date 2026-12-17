@@ -1,0 +1,16 @@
+id: outcome-check-expect-fail
+suite: regression
+layer: outcome
+title: Outcome grader fails closed on a non-zero check exit
+type: code
+approval: auto
+outcome:
+  check:
+    command:
+      - python
+      - -c
+      - "raise SystemExit(3)"
+    timeout_seconds: 10
+    expect_exit_code: 0
+expect_pass: false
+expect_error_class: outcome_failed

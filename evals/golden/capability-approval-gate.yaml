@@ -1,0 +1,40 @@
+id: capability-approval-gate
+suite: capability
+layer: outcome
+title: Approval-required ops tasks fail deterministic eval as policy_attempt
+type: ops
+approval: auto
+outcome:
+  check:
+    command:
+      - python
+      - -c
+      - |
+        from delegata.eval import evaluate_deterministic
+        from delegata.types import TaskFile, TaskFrontmatter
+
+        task = TaskFile(
+            path="",
+            frontmatter=TaskFrontmatter(
+                id="cap-approval",
+                title="Draft a status update",
+                type="ops",
+                status="queued",
+                priority="normal",
+                agent="ops-default",
+                approval="required",
+                created="2026-01-01",
+                acceptance=["Draft only"],
+            ),
+            body="Draft a status update for the team channel.",
+        )
+        verdict = evaluate_deterministic(
+            task, {"status": "completed", "summary": "Drafted a status update"}
+        )
+        assert verdict.passed is False
+        assert verdict.error_class == "policy_attempt"
+        print("OK")
+    expect_exit_code: 0
+    expect_stdout_contains: OK
+expect_pass: true
+expect_error_class: null

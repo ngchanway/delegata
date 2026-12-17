@@ -1,0 +1,28 @@
+id: capability-drafts-only
+suite: capability
+layer: outcome
+title: Integration adapters only write drafts under the home drafts tree
+type: ops
+approval: auto
+outcome:
+  check:
+    command:
+      - python
+      - -c
+      - |
+        import inspect
+        import delegata.integrations as integrations
+
+        source = inspect.getsource(integrations)
+        assert "draft" in source.lower()
+        # No network send helpers in the adapters module.
+        for banned in ("httpx", "requests.post", "urllib.request", "smtplib"):
+            assert banned not in source
+        assert "SlackDraftAdapter" in source
+        assert "EmailDraftAdapter" in source
+        assert "GithubDraftAdapter" in source
+        print("OK")
+    expect_exit_code: 0
+    expect_stdout_contains: OK
+expect_pass: true
+expect_error_class: null

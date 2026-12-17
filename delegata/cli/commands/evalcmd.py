@@ -179,8 +179,10 @@ def eval_run(suite, json_path, trials, max_cost_usd, engine_name, model_id):
     """Run a golden eval suite
 
     ``--suite regression`` (default) and ``golden`` are fully offline replays
-    ($0, no API). ``--suite capability`` grades hand-labelled references with a
-    live LLM critic (default Gemini ``gemini-3.1-flash-lite``, k=3, $0.50 cap).
+    ($0, no API), including ``layer: outcome`` check commands. ``--suite
+    capability`` runs offline outcome cases plus live LLM critic grading of
+    hand-labelled references (default Gemini ``gemini-3.1-flash-lite``, k=3,
+    $0.50 cap). Missing critic credentials skips critic cases only.
 
     Exits 1 if any regression case fails, or a golden file is malformed.
     Capability cases are reported but never change the exit code (except

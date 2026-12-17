@@ -431,7 +431,11 @@ def test_shipped_capability_cases_load_and_regression_unaffected():
         "capability-knowledge-good",
         "capability-knowledge-weak",
         "capability-code-files",
+        "capability-outcome-file-pass",
+        "capability-approval-gate",
     }
+    assert 12 <= len(capability) <= 15
+    assert {case["layer"] for case in capability} == {"critic", "outcome"}
     regression_rows = run_golden_suite("regression")
     assert all(row["suite"] == "regression" for row in regression_rows)
     assert all(row["ok"] for row in regression_rows)

@@ -1,0 +1,27 @@
+id: outcome-check-pass
+suite: regression
+layer: outcome
+title: Outcome grader passes when the check command succeeds
+type: code
+approval: auto
+outcome:
+  files:
+    greeting.txt: "hello outcome\n"
+  check:
+    command:
+      - python
+      - -c
+      - |
+        from pathlib import Path
+        text = Path("greeting.txt").read_text(encoding="utf-8")
+        assert "hello outcome" in text
+        Path("out.txt").write_text("ok\n", encoding="utf-8")
+        print("PASS")
+    timeout_seconds: 15
+    expect_exit_code: 0
+    expect_stdout_contains: PASS
+    expect_files:
+      - path: out.txt
+        contains: "ok"
+expect_pass: true
+expect_error_class: null

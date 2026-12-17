@@ -1,0 +1,37 @@
+id: capability-infer-approval
+suite: capability
+layer: outcome
+title: Policy infer_approval marks send-like ops text as required
+type: ops
+approval: auto
+outcome:
+  check:
+    command:
+      - python
+      - -c
+      - |
+        from delegata.policy import infer_approval, needs_approval_before_run
+        from delegata.types import TaskFrontmatter
+
+        # Knowledge defaults to auto; external-action keywords force required.
+        assert infer_approval("knowledge", "Summarise the design notes") == "auto"
+        approval = infer_approval(
+            "knowledge", "Please send this email to the customer list"
+        )
+        assert approval == "required"
+        fm = TaskFrontmatter(
+            id="cap-infer",
+            title="Send note",
+            type="knowledge",
+            status="queued",
+            priority="normal",
+            agent="research-default",
+            approval=approval,
+            created="2026-01-01",
+        )
+        assert needs_approval_before_run(fm) is True
+        print("OK")
+    expect_exit_code: 0
+    expect_stdout_contains: OK
+expect_pass: true
+expect_error_class: null

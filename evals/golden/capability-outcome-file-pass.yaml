@@ -1,0 +1,24 @@
+id: capability-outcome-file-pass
+suite: capability
+layer: outcome
+title: Materialised fixture file is readable to the outcome check
+type: code
+approval: auto
+outcome:
+  files:
+    notes/memo.md: |
+      Synthetic fixture only.
+      Acceptance: memo exists.
+  check:
+    command:
+      - python
+      - -c
+      - |
+        from pathlib import Path
+        text = Path("notes/memo.md").read_text(encoding="utf-8")
+        assert "Synthetic fixture" in text
+        print("OK")
+    expect_exit_code: 0
+    expect_stdout_contains: OK
+expect_pass: true
+expect_error_class: null
