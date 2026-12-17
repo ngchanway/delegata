@@ -100,7 +100,7 @@ class ClaudeEngine(BaseRetryEngine):
         *,
         api_key: str | None,
         model: str,
-        system: str,
+        system: str | list[dict[str, Any]],
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
         max_tokens: int,
@@ -150,6 +150,9 @@ class ClaudeEngine(BaseRetryEngine):
             tool_calls=tool_calls,
             tokens_input=getattr(usage, "input_tokens", 0) or 0,
             tokens_output=getattr(usage, "output_tokens", 0) or 0,
+            cache_creation_input_tokens=getattr(usage, "cache_creation_input_tokens", 0)
+            or 0,
+            cache_read_input_tokens=getattr(usage, "cache_read_input_tokens", 0) or 0,
             stop_reason=response.stop_reason or "end_turn",
             raw_content=raw_content,
         )
@@ -158,7 +161,7 @@ class ClaudeEngine(BaseRetryEngine):
         self,
         *,
         model: str,
-        system: str,
+        system: str | list[dict[str, Any]],
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
         max_tokens: int = 8192,
@@ -168,10 +171,12 @@ class ClaudeEngine(BaseRetryEngine):
     ):
         """One tool-calling turn for the clone lead agent.
 
-        ``response_json`` is accepted for API symmetry with Gemini; Claude has
-        no separate JSON response mode, so the system prompt must request JSON.
-        Blocking SDK I/O runs in a worker thread so ``asyncio.wait_for`` can
-        enforce critic timeouts.
+        ``system`` may be a plain string or Anthropic content blocks (so the
+        clone can attach ``cache_control`` on stable prefixes). ``response_json``
+        is accepted for API symmetry with Gemini; Claude has no separate JSON
+        response mode, so the system prompt must request JSON. Blocking SDK I/O
+        runs in a worker thread so ``asyncio.wait_for`` can enforce critic
+        timeouts.
         """
         _ = response_json  # no native Anthropic JSON mode; prompt requests JSON
         api_key = self.resolve_api_key()

@@ -62,6 +62,7 @@ Credentials resolve keyring, then `$DELEGATA_HOME/.env`, then the shell environm
 - **task_blocked_by_policy()** - Check approval, repo, dependencies (`delegata/deps.py`)
 - **status_after_success() / matches_auto_done()** - Post-run status and daemon auto-done rules
 - **critic_policy() / layer_b_required()** - Layer B critic mode (`off` / `unreviewed` / `always`), daily USD cap, and timeout from `critic:` in `rules.yaml`
+- **daemon_spend_policy()** - Optional `max_daily_cost_usd` (UTC-day daemon spend cap; null disables)
 - **approval_waiting_policy()** - Reminder/timeout durations and fail-closed fallback (`stay_blocked`) for queued approvals
 - **validate_policy_rules()** - CLI: `delegata policy validate`
 
@@ -75,7 +76,7 @@ Credentials resolve keyring, then `$DELEGATA_HOME/.env`, then the shell environm
 - **constants.py** - Canonical engine names (`claude`, `gemini`, `codex`) and aliases
 
 ### 6. Autonomy (`delegata/daemon.py`, `delegata/integrations.py`)
-- **Daemon** - Polls the queue, runs approval-cleared tasks, sweeps qualifying review tasks to done (never ops, never local-runtime code)
+- **Daemon** - Polls the queue, runs approval-cleared tasks, sweeps qualifying review tasks to done (never ops, never local-runtime code); optional fail-closed `max_daily_cost_usd` from traces (UTC day)
 - **Integration adapters** - Draft-only slack/email/github adapters, gated by `policies/integrations.yaml` and task approval; drafts land in `drafts/`
 
 ### 7. Evals (`delegata/eval.py`, `evals/`)
@@ -84,7 +85,8 @@ Credentials resolve keyring, then `$DELEGATA_HOME/.env`, then the shell environm
 - **Capability suite** — live LLM critic vs hand-labelled references; multi-trial (`pass@k` / `pass^k`) with a hard USD cost cap; weekly non-blocking workflow. Details: [evals.md](evals.md).
 
 ### 8. CLI (`delegata/cli/`)
-- `main.py` registers commands from `commands/` modules: init, chat, tasks, run, plan, agents, engines, config, policy, projects, doctor, observe (stats/runs/briefing/audit), daemon, telegram, eval, traces, improve
+- `main.py` registers commands from `commands/` modules: init, chat, tasks, run, plan, agents, engines, config, policy, projects, doctor, observe (stats/runs/briefing/audit), daemon, telegram, eval, traces (`list` / `show` / `export --otlp-json`), improve
+- **`delegata/traces.py`** — JSONL `Span` records (tokens, cache tokens, cost); optional OTLP JSON export using GenAI semantic conventions (`gen_ai.*`), stdlib only
 
 ### 9. Telegram (`delegata/telegram/`)
 - Long-polling bot (`delegata telegram start`); token and allow-list in `$DELEGATA_HOME`. Task actions call the same `tasks.py` / `policy.py` paths as the CLI. Approve/reject pass `telegram:<user_id>` into the shared audit log.
@@ -155,7 +157,7 @@ engine: claude | gemini | codex
 ```
 
 ### Policy Files
-- `policies/rules.yaml` — type inference, approval, status_after_success, auto_done, critic
+- `policies/rules.yaml` — type inference, approval, status_after_success, auto_done, critic, optional `max_daily_cost_usd` (daemon UTC-day spend cap)
 - `policies/sandbox.yaml` — allowed runners, denied patterns, max runtime for local execution
 - `policies/integrations.yaml` — adapter enablement (all disabled by default)
 - `projects/registry.yaml` — project name/alias → repo + default agent

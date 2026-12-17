@@ -22,7 +22,7 @@ from delegata.eval import (
     summarize_rows,
 )
 from delegata.improve import draft_proposal
-from delegata.traces import list_spans
+from delegata.traces import export_otlp_json, list_spans
 
 
 @click.group()
@@ -66,6 +66,45 @@ def traces_show(session_id):
             f"- {span.kind}/{span.name} [{span.status}] "
             f"{span.error_class or ''} {span.detail[:80]}"
         )
+
+
+@traces.command(name="export")
+@click.option(
+    "--otlp-json",
+    "otlp_json",
+    is_flag=True,
+    help="Export OTLP JSON (resourceSpans) using GenAI semantic conventions",
+)
+@click.option("--session", "session_id", help="Filter by session id")
+@click.option("--status", "status_filter", help="ok or error")
+@click.option(
+    "--since",
+    help="Only spans at/after this ISO timestamp, or N (days ago)",
+)
+@click.option("--task", "task_id", help="Filter by task id substring in span metadata")
+@click.option(
+    "--output",
+    "output_path",
+    type=click.Path(path_type=Path, dir_okay=False),
+    help="Write JSON to this path (default: stdout)",
+)
+def traces_export(otlp_json, session_id, status_filter, since, task_id, output_path):
+    """Export traces (currently --otlp-json only; no collector/SDK dependency)"""
+    if not otlp_json:
+        raise click.UsageError("Specify --otlp-json (only export format today).")
+    payload = export_otlp_json(
+        session_id=session_id,
+        status=status_filter,
+        since=since,
+        task_id=task_id,
+    )
+    text = json.dumps(payload, indent=2) + "\n"
+    if output_path is not None:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text(text, encoding="utf-8")
+        click.echo(f"Wrote {output_path}", err=True)
+    else:
+        click.echo(text, nl=False)
 
 
 @click.group()

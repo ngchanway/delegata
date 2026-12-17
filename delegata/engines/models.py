@@ -446,12 +446,20 @@ def resolve_model_alias(alias: str, engine: str | None = None) -> ModelSpec | No
     return None
 
 
+# Anthropic prompt-cache multipliers vs base input price (5-minute ephemeral).
+# https://platform.claude.com/docs/en/about-claude/pricing
+CACHE_CREATION_MULTIPLIER = 1.25
+CACHE_READ_MULTIPLIER = 0.1
+
+
 def calculate_cost(
     model_id: str,
     input_tokens: int,
     output_tokens: int,
     *,
     engine: str | None = None,
+    cache_creation_input_tokens: int = 0,
+    cache_read_input_tokens: int = 0,
 ) -> float:
     """
     Calculate cost in USD for any model.
@@ -460,14 +468,24 @@ def calculate_cost(
 
     Args:
         model_id: Model ID or alias
-        input_tokens: Number of input tokens
+        input_tokens: Uncached input tokens (Anthropic ``usage.input_tokens``;
+            does not include cache write/read tokens)
         output_tokens: Number of output tokens
         engine: Optional engine filter so aliases like ``composer-2`` resolve
             to the engine that actually ran the call (avoids Claude pricing
             for a Gemini critic).
+        cache_creation_input_tokens: Tokens written to a provider cache
+            (billed at ``CACHE_CREATION_MULTIPLIER`` × input price)
+        cache_read_input_tokens: Tokens served from a provider cache
+            (billed at ``CACHE_READ_MULTIPLIER`` × input price)
 
     Returns:
         Cost in USD, rounded to 6 decimal places
+
+    Notes:
+        Cache token counts default to 0 so callers and old traces without
+        those fields keep the previous input+output-only formula. Uncached
+        input is never added to cache counts (no double-counting).
 
     Examples:
         >>> calculate_cost("claude-opus-5-5", 100_000, 50_000)
@@ -479,16 +497,27 @@ def calculate_cost(
         >>> calculate_cost("gemini-3.1-flash-lite", 100_000, 50_000, engine="gemini")
         0.1
     """
+    uncached = max(0, int(input_tokens or 0))
+    out = max(0, int(output_tokens or 0))
+    cache_write = max(0, int(cache_creation_input_tokens or 0))
+    cache_read = max(0, int(cache_read_input_tokens or 0))
+
     model = resolve_model_alias(model_id, engine=engine)
     if not model:
         # Fallback to moderate pricing if model not found
-        return round(
-            (input_tokens / 1_000_000) * 3.0 + (output_tokens / 1_000_000) * 15.0, 6
-        )
+        input_price = 3.0
+        output_price = 15.0
+    else:
+        input_price = model.pricing_input
+        output_price = model.pricing_output
 
-    input_cost = (input_tokens / 1_000_000) * model.pricing_input
-    output_cost = (output_tokens / 1_000_000) * model.pricing_output
-    return round(input_cost + output_cost, 6)
+    input_cost = (uncached / 1_000_000) * input_price
+    cache_write_cost = (
+        (cache_write / 1_000_000) * input_price * CACHE_CREATION_MULTIPLIER
+    )
+    cache_read_cost = (cache_read / 1_000_000) * input_price * CACHE_READ_MULTIPLIER
+    output_cost = (out / 1_000_000) * output_price
+    return round(input_cost + cache_write_cost + cache_read_cost + output_cost, 6)
 
 
 def get_models_by_engine(engine: str) -> list[ModelSpec]:

@@ -43,12 +43,14 @@ KIND_APPROVAL_WAITING = "approval_waiting"
 KIND_APPROVAL_REMINDER = "approval_reminder"
 KIND_APPROVAL_TIMEOUT = "approval_timeout"
 KIND_NOTIFIER_FAILED = "notifier_failed"
+KIND_DAILY_SPEND_CAP = "daily_spend_cap"
 KINDS = (
     KIND_RUN_FAILED,
     KIND_APPROVAL_WAITING,
     KIND_APPROVAL_REMINDER,
     KIND_APPROVAL_TIMEOUT,
     KIND_NOTIFIER_FAILED,
+    KIND_DAILY_SPEND_CAP,
 )
 # Alerts that still need Approve/Reject while the task is queued + required.
 APPROVAL_ACTIONABLE_KINDS = frozenset({KIND_APPROVAL_WAITING, KIND_APPROVAL_REMINDER})

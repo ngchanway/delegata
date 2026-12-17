@@ -12,6 +12,11 @@ from .agents import load_agent_profile
 from .clone_tools import TOOLS, ToolContext, execute_tool
 from .engines.models import calculate_cost
 from .engines.selector import is_claude_available, is_gemini_available
+from .engines.tool_loop import (
+    CACHE_CONTROL_EPHEMERAL,
+    SystemPrompt,
+    with_prompt_caching,
+)
 from .memory import list_memory
 from .paths import PATHS
 from .skills import list_skills
@@ -81,35 +86,21 @@ def latest_session_id() -> str | None:
     return None
 
 
-def build_system_prompt() -> str:
+def _clone_profile_bits() -> tuple[str, str]:
     try:
         profile = load_agent_profile("clone")
-        preamble = profile.preamble
-        contract = profile.output_contract
+        return profile.preamble, profile.output_contract
     except FileNotFoundError:
-        preamble = (
+        return (
             "You are the user's work clone. Plan, ask when policy requires it, "
-            "and spawn specialists instead of doing deep work in this conversation."
+            "and spawn specialists instead of doing deep work in this conversation.",
+            "Be concise. Ask before local code or ops. Summarize worker results.",
         )
-        contract = "Be concise. Ask before local code or ops. Summarize worker results."
 
-    memory_bits = "; ".join(
-        f"{item['name']}: {item['description']}" for item in list_memory()
-    )
-    skill_bits = (
-        ", ".join(
-            f"{item['name']} ({item['description'][:60]})" for item in list_skills()
-        )
-        or "(none)"
-    )
-    tasks = list_work_tasks()
-    queued = sum(1 for t in tasks if t.frontmatter.status == "queued")
-    needs = sum(
-        1
-        for t in tasks
-        if t.frontmatter.approval == "required" and t.frontmatter.status == "queued"
-    )
 
+def build_stable_system_prompt() -> str:
+    """Stable clone instructions (safe to prompt-cache across turns)."""
+    preamble, contract = _clone_profile_bits()
     return f"""{preamble}
 
 ## Output contract
@@ -127,8 +118,28 @@ When calling spawn_subagent you MUST supply objective, output_format, boundaries
 ## Policy
 Never bypass approval. If a tool returns needs_approval or blocked, call ask_user, then approve_task only if the human agrees.
 Never send email/Slack. Drafts only.
+"""
 
-## Memory (load with read_memory if needed)
+
+def build_dynamic_system_prompt() -> str:
+    """Per-turn context (memory index, skills, queue) — kept outside the cache prefix."""
+    memory_bits = "; ".join(
+        f"{item['name']}: {item['description']}" for item in list_memory()
+    )
+    skill_bits = (
+        ", ".join(
+            f"{item['name']} ({item['description'][:60]})" for item in list_skills()
+        )
+        or "(none)"
+    )
+    tasks = list_work_tasks()
+    queued = sum(1 for t in tasks if t.frontmatter.status == "queued")
+    needs = sum(
+        1
+        for t in tasks
+        if t.frontmatter.approval == "required" and t.frontmatter.status == "queued"
+    )
+    return f"""## Memory (load with read_memory if needed)
 {memory_bits}
 
 ## Skills (load_skill to read the full playbook)
@@ -137,6 +148,40 @@ Never send email/Slack. Drafts only.
 ## Queue
 {queued} queued, {needs} need approval.
 """
+
+
+def build_system_prompt() -> str:
+    """Full system prompt as a single string (Gemini and non-caching callers)."""
+    return f"{build_stable_system_prompt().rstrip()}\n\n{build_dynamic_system_prompt()}"
+
+
+def build_system_prompt_blocks() -> list[dict[str, Any]]:
+    """Anthropic system blocks with ``cache_control`` on the stable prefix only."""
+    return [
+        {
+            "type": "text",
+            "text": build_stable_system_prompt().rstrip(),
+            "cache_control": dict(CACHE_CONTROL_EPHEMERAL),
+        },
+        {
+            "type": "text",
+            "text": build_dynamic_system_prompt(),
+        },
+    ]
+
+
+def system_prompt_for_engine(engine_name: str) -> SystemPrompt:
+    """Claude gets cacheable blocks; other engines get a flattened string."""
+    if engine_name == "claude":
+        return build_system_prompt_blocks()
+    return build_system_prompt()
+
+
+def tools_for_engine(engine_name: str) -> list[dict[str, Any]]:
+    """Claude tools carry ``cache_control`` on the last definition."""
+    if engine_name == "claude":
+        return with_prompt_caching(TOOLS)
+    return TOOLS
 
 
 def select_clone_backend():
@@ -185,9 +230,17 @@ async def run_clone_turn(
         allow_spawn=True,
         last_turn_span_id=turn_span,
     )
-    system = build_system_prompt()
+    # Stable + dynamic blocks are fixed for this user turn so Anthropic cache
+    # hits remain possible across tool iterations (queue can still move mid-turn).
+    system = system_prompt_for_engine(session.engine_name)
+    tools = tools_for_engine(session.engine_name)
     final_text = ""
     started = datetime.now(tz=UTC)
+    turn_tokens_in = 0
+    turn_tokens_out = 0
+    turn_cache_write = 0
+    turn_cache_read = 0
+    turn_cost = 0.0
 
     for _ in range(MAX_TURNS):
         session.turn_count += 1
@@ -214,15 +267,28 @@ async def run_clone_turn(
             model=session.model,
             system=system,
             messages=session.messages,
-            tools=TOOLS,
+            tools=tools,
         )
         model_id = session.model
         spec = resolve_model_alias(session.model, engine=session.engine_name)
         if spec:
             model_id = spec.id
-        session.cost_usd += calculate_cost(
-            model_id, turn.tokens_input, turn.tokens_output
+        cache_write = int(getattr(turn, "cache_creation_input_tokens", 0) or 0)
+        cache_read = int(getattr(turn, "cache_read_input_tokens", 0) or 0)
+        call_cost = calculate_cost(
+            model_id,
+            turn.tokens_input,
+            turn.tokens_output,
+            engine=session.engine_name,
+            cache_creation_input_tokens=cache_write,
+            cache_read_input_tokens=cache_read,
         )
+        session.cost_usd += call_cost
+        turn_cost += call_cost
+        turn_tokens_in += int(turn.tokens_input or 0)
+        turn_tokens_out += int(turn.tokens_output or 0)
+        turn_cache_write += cache_write
+        turn_cache_read += cache_read
 
         if turn.tool_calls:
             assistant_content = turn.raw_content or (
@@ -252,8 +318,14 @@ async def run_clone_turn(
                         status="ok",
                         tokens_input=turn.tokens_input,
                         tokens_output=turn.tokens_output,
+                        cache_creation_input_tokens=cache_write,
+                        cache_read_input_tokens=cache_read,
                         cost_usd=0.0,
                         detail=result_text[:500],
+                        extra={
+                            "engine": session.engine_name,
+                            "model": model_id,
+                        },
                     )
                 )
                 tool_results.append(
@@ -279,6 +351,10 @@ async def run_clone_turn(
         final_text = "Turn cap reached (25). Stopping so we don't loop."
 
     duration_ms = int((datetime.now(tz=UTC) - started).total_seconds() * 1000)
+    model_id = session.model
+    spec = resolve_model_alias(session.model, engine=session.engine_name)
+    if spec:
+        model_id = spec.id
     append_span(
         Span(
             session_id=session.session_id,
@@ -287,8 +363,17 @@ async def run_clone_turn(
             name="user_turn",
             status="ok",
             duration_ms=duration_ms,
-            cost_usd=session.cost_usd,
+            tokens_input=turn_tokens_in,
+            tokens_output=turn_tokens_out,
+            cache_creation_input_tokens=turn_cache_write,
+            cache_read_input_tokens=turn_cache_read,
+            cost_usd=turn_cost,
             detail=final_text[:500],
+            extra={
+                "engine": session.engine_name,
+                "model": model_id,
+                "session_cost_usd": session.cost_usd,
+            },
         )
     )
     save_session(session)

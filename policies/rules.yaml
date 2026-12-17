@@ -94,3 +94,10 @@ critic:
   mode: unreviewed
   max_daily_usd: 0.50
   timeout_seconds: 60
+
+# Optional fail-closed daemon spend cap for the UTC calendar day (midnight UTC).
+# Sums cost_usd from $DELEGATA_HOME/traces/*.jsonl spans whose started timestamp
+# falls on that UTC day. null / omitted / false disables the gate. A finite
+# number (including 0) enables it; invalid values fail `delegata policy validate`
+# and block daemon runs at runtime rather than allowing unbounded spend.
+max_daily_cost_usd: null

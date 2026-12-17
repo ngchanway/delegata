@@ -11,6 +11,22 @@ uv run --directory /path/to/delegata delegata daemon start --cycles 1
 
 Each cycle the daemon also records any task newly waiting for approval, and every failed run, in the alert outbox (`$DELEGATA_HOME/notifications/`). It never sends anything itself and never reads the Telegram token: the Telegram bot delivers the alerts (see [notifications.md](notifications.md)). `daemon-status.json` has `ok: false` and a `failed` count when a cycle had a failed run, and `daemon.log` lines end with `failed=N`.
 
+### Daily spend cap (`max_daily_cost_usd`)
+
+Optional fail-closed cap in `policies/rules.yaml`:
+
+```yaml
+max_daily_cost_usd: null   # disabled; set e.g. 5.0 to enable
+```
+
+When set to a finite non-negative number, each daemon cycle sums `cost_usd` from `$DELEGATA_HOME/traces/*.jsonl` spans whose `started` timestamp falls on the **UTC calendar day** (midnight UTC → next midnight UTC; not the local timezone). If today's spend is at or above the cap, the daemon skips starting new task runs for that cycle, logs the reason, and queues a `daily_spend_cap` alert. Critic grading and auto-done sweeps still run.
+
+Fail-closed behaviour:
+
+- Invalid / negative / non-finite `max_daily_cost_usd` → `delegata policy validate` fails, and the daemon blocks new runs at runtime (does not treat bad config as “unlimited”).
+- Unreadable or corrupt trace JSONL (including a bad `cost_usd`) → block new runs rather than treating spend as $0.
+- `null` / omitted / `false` → cap disabled.
+
 Tasks with `approval: required` are skipped. Approve them with `delegata approve <task-id>`.
 
 ## macOS (launchd)
