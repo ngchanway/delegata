@@ -79,3 +79,18 @@ auto_done:
     complexity:
       - fast
       - ultra-fast
+
+# Layer B LLM critic (issue #21). Runs after Layer A passes.
+# mode:
+#   off         — never run Layer B
+#   unreviewed  — run only when the task would otherwise skip human review
+#                 (status_after_success → done, or matches auto_done)
+#   always      — run whenever Layer A passes
+# Ops, approval-gated, and code tasks that already go to review skip Layer B
+# under unreviewed. Failures/timeouts/cap hits degrade to human review
+# (error_class: critic_unavailable); never fail-open to done.
+critic:
+  # Quote "off" if you use it — bare `off` is a YAML 1.1 boolean.
+  mode: unreviewed
+  max_daily_usd: 0.50
+  timeout_seconds: 60

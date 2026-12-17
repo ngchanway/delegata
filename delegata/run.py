@@ -25,7 +25,7 @@ from .locks import task_lock
 from .markdown import write_task_file
 from .notify import record_run_failed
 from .paths import PATHS
-from .policy import status_after_success, task_blocked_by_policy
+from .policy import layer_b_required, status_after_success, task_blocked_by_policy
 from .prompt import build_prompt, load_project_context
 from .tasks import find_next_queued_task, find_task_by_id, list_work_tasks
 from .types import AgentProfile, TaskFile
@@ -408,9 +408,19 @@ async def _execute_run(ctx: RunContext) -> RunResult:
             log_path=log_path,
         )
 
-    task.frontmatter.status = status_after_success(
-        task.frontmatter.approval, task.frontmatter.type
-    )
+    desired = status_after_success(task.frontmatter.approval, task.frontmatter.type)
+    # Hold at review until Layer B passes when the critic is required for this
+    # task (unreviewed/always). Never finalize as done before the critic runs.
+    if layer_b_required(
+        task.frontmatter,
+        complexity=ctx.complexity,
+        runtime=ctx.profile.runtime,
+    ):
+        task.frontmatter.status = "review"
+        task.frontmatter.critic_verdict = "pending"
+    else:
+        task.frontmatter.status = desired
+        task.frontmatter.critic_verdict = None
     task.frontmatter.last_run = datetime.datetime.now(tz=datetime.UTC).isoformat()
     task.frontmatter.last_error = None
     write_task_file(task.path, task.frontmatter, task.body)

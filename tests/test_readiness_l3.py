@@ -74,6 +74,17 @@ def test_runnable_skips_approval_required(tmp_paths):
 @pytest.mark.asyncio
 async def test_daemon_processes_queue_unattended(tmp_paths, sample_agent):
     """Daemon drains 10 queued tasks without intervention."""
+    # Critic off so this readiness test stays about the queue, not Layer B.
+    (tmp_paths / "policies" / "rules.yaml").write_text(
+        "type_inference:\n  code: [bug]\n  knowledge: [research]\n  ops: [email]\n"
+        "default_type: knowledge\napproval:\n  required_types: [ops]\n"
+        "  external_action_keywords: []\n"
+        "status_after_success:\n  done:\n    - type: knowledge\n      approval: auto\n"
+        "auto_done:\n  - type: knowledge\n    approval: auto\n"
+        "    complexity: [fast, ultra-fast]\n"
+        'critic:\n  mode: "off"\n  max_daily_usd: 0.50\n  timeout_seconds: 60\n',
+        encoding="utf-8",
+    )
     for i in range(10):
         write_work_task(make_task(task_id=f"task-{i:02d}"))
 
@@ -143,6 +154,16 @@ async def test_daemon_stops_cleanly_without_corruption(tmp_paths, sample_agent):
 
 
 def test_auto_done_sweep_completes_safe_knowledge(tmp_paths, sample_agent):
+    (tmp_paths / "policies" / "rules.yaml").write_text(
+        "type_inference:\n  code: [bug]\n  knowledge: [research]\n  ops: [email]\n"
+        "default_type: knowledge\napproval:\n  required_types: [ops]\n"
+        "  external_action_keywords: []\n"
+        "status_after_success:\n  done:\n    - type: knowledge\n      approval: auto\n"
+        "auto_done:\n  - type: knowledge\n    approval: auto\n"
+        "    complexity: [fast, ultra-fast]\n"
+        "critic:\n  mode: unreviewed\n  max_daily_usd: 0.50\n  timeout_seconds: 60\n",
+        encoding="utf-8",
+    )
     write_work_task(
         make_task(
             task_id="task-k",
@@ -150,6 +171,7 @@ def test_auto_done_sweep_completes_safe_knowledge(tmp_paths, sample_agent):
             approval="auto",
             title="Fix typo in doc",
             body="quick",
+            critic_verdict="passed",
         )
     )
 
@@ -342,6 +364,17 @@ def test_briefing_shows_full_blocked_reason(tmp_paths):
 @pytest.mark.asyncio
 async def test_day_simulation_captures_to_mostly_done(tmp_paths, sample_agent):
     """20 captures → triage → daemon: ≥80% reach done without intervention."""
+    (tmp_paths / "policies" / "rules.yaml").write_text(
+        "type_inference:\n  code: [bug]\n  knowledge: [research, summarize]\n"
+        "  ops: [email, schedule, draft, checklist, weekly]\n"
+        "default_type: knowledge\napproval:\n  required_types: [ops]\n"
+        "  external_action_keywords: [email, send]\n"
+        "status_after_success:\n  done:\n    - type: knowledge\n      approval: auto\n"
+        "auto_done:\n  - type: knowledge\n    approval: auto\n"
+        "    complexity: [fast, ultra-fast, balanced]\n"
+        'critic:\n  mode: "off"\n  max_daily_usd: 0.50\n  timeout_seconds: 60\n',
+        encoding="utf-8",
+    )
     topics = [
         "Research caching strategies",
         "Summarize auth options",

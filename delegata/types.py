@@ -5,6 +5,9 @@ TaskType = Literal["code", "knowledge", "ops"]
 TaskStatus = Literal["inbox", "queued", "running", "review", "done", "blocked"]
 Approval = Literal["required", "auto"]
 Priority = Literal["low", "normal", "high"]
+# Layer B critic outcome recorded on the task after a successful worker run.
+# Absent/None means critic was not required (or the task predates the field).
+CriticVerdict = Literal["pending", "passed", "failed", "unavailable"]
 # advisory: text-in/text-out LLM call (default); local: tool-capable agent
 # executing in task.repo; cloud: remote agent with repo context
 RuntimeKind = Literal["advisory", "local", "cloud"]
@@ -41,6 +44,9 @@ class TaskFrontmatter:
     ephemeral_spec: dict[str, Any] | None = None
     # Outcome contract: pass/fail criteria agreed before a spawn runs.
     acceptance: list[str] = field(default_factory=list)
+    # Layer B critic outcome. Set to pending when a successful run must wait
+    # for the critic; passed/failed/unavailable after evaluation.
+    critic_verdict: CriticVerdict | None = None
 
 
 @dataclass

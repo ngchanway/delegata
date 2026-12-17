@@ -20,8 +20,8 @@ You have no write tools and must not ask to spawn subagents.
 ```yaml
 runtime: advisory
 cwd: ${DELEGATA_ROOT}
-model: sonnet
-engine: claude
+model: gemini-3.1-flash-lite
+engine: gemini
 ```
 
 ## Output contract

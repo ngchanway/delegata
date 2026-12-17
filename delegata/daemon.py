@@ -16,12 +16,19 @@ from typing import Any
 from .agents import load_agent_profile
 from .deps import build_task_index, dependencies_satisfied
 from .engines.index import assess_task_complexity
+from .eval import (
+    apply_critic_outcome,
+    evaluate_run,
+    make_critic_complete_fn,
+    resolve_critic_spec,
+)
 from .markdown import write_task_file
 from .notify import one_line, record_run_failed, scan_approvals
 from .paths import PATHS
-from .policy import matches_auto_done, needs_approval_before_run
+from .policy import layer_b_required, matches_auto_done, needs_approval_before_run
 from .run import RunResult, run_task
-from .tasks import list_work_tasks
+from .runlogs import latest_run_log
+from .tasks import find_task_by_id, list_work_tasks
 from .types import TaskFile
 
 PID_FILE_NAME = ".daemon.pid"
@@ -122,24 +129,102 @@ def runnable_queued_tasks(limit: int) -> list[TaskFile]:
     return runnable[:limit]
 
 
+def _task_runtime(task: TaskFile) -> str | None:
+    try:
+        return load_agent_profile(task.frontmatter.agent).runtime
+    except Exception:  # noqa: BLE001 — missing profile → treat runtime as unknown
+        return None
+
+
+async def apply_pending_critics(task_ids: list[str] | None = None) -> int:
+    """Run Layer B for review tasks still waiting on a critic verdict.
+
+    Returns the number of tasks whose critic outcome was applied. Failures and
+    ``critic_unavailable`` leave the task in ``review`` (never auto-done).
+    """
+    targets = []
+    wanted = set(task_ids) if task_ids is not None else None
+    for task in list_work_tasks():
+        if wanted is not None and task.frontmatter.id not in wanted:
+            continue
+        if task.frontmatter.status != "review":
+            continue
+        if task.frontmatter.critic_verdict != "pending":
+            continue
+        runtime = _task_runtime(task)
+        complexity = assess_task_complexity(task)
+        if not layer_b_required(
+            task.frontmatter, complexity=complexity, runtime=runtime
+        ):
+            continue
+        targets.append(task)
+
+    if not targets:
+        return 0
+
+    complete_fn = None
+    try:
+        complete_fn = make_critic_complete_fn(resolve_critic_spec())
+    except Exception:  # noqa: BLE001 — missing engine → unavailable per task
+        complete_fn = None
+
+    applied = 0
+    for task in targets:
+        log = latest_run_log(task.frontmatter.id)
+        summary = ""
+        files_changed: list[str] = []
+        if log and log.path.exists():
+            import frontmatter
+
+            from .markdown import _as_list
+            from .subagents import _summary_from_log
+
+            meta = frontmatter.load(log.path).metadata
+            files_changed = _as_list(meta.get("files_changed"))
+            summary = _summary_from_log(log.path) or str(meta.get("summary") or "")
+        refreshed = find_task_by_id(task.frontmatter.id) or task
+        verdict = await evaluate_run(
+            refreshed,
+            {
+                "status": "completed",
+                "summary": summary or "Worker completed.",
+                "files_changed": files_changed,
+            },
+            complete_fn=complete_fn,
+            session_id=f"daemon-critic-{refreshed.frontmatter.id}",
+            skip_critic=False,
+            enforce_daily_cap=True,
+        )
+        apply_critic_outcome(refreshed, verdict)
+        applied += 1
+        print(
+            f"[daemon] critic → {refreshed.frontmatter.id} "
+            f"({'pass' if verdict.passed else verdict.error_class or 'fail'})"
+        )
+    return applied
+
+
 def auto_done_sweep() -> int:
-    """Transition qualifying review tasks to done per auto_done policy rules."""
+    """Transition qualifying review tasks to done per auto_done policy rules.
+
+    Never auto-completes a task that still requires a Layer B critic pass, or
+    whose critic failed / was unavailable.
+    """
     completed = 0
     for task in list_work_tasks():
         if task.frontmatter.status != "review":
             continue
 
-        runtime = None
-        try:
-            runtime = load_agent_profile(task.frontmatter.agent).runtime
-        except Exception:
-            pass
-
+        runtime = _task_runtime(task)
         complexity = assess_task_complexity(task)
         if not matches_auto_done(
             task.frontmatter, complexity=complexity, runtime=runtime
         ):
             continue
+
+        if layer_b_required(task.frontmatter, complexity=complexity, runtime=runtime):
+            if task.frontmatter.critic_verdict != "passed":
+                continue
 
         task.frontmatter.status = "done"
         stamp = datetime.datetime.now().isoformat(timespec="seconds")
@@ -209,7 +294,10 @@ class Daemon:
                         return_exceptions=True,
                     )
                     failed = count_failures(batch, list(results))
+                    await apply_pending_critics([t.frontmatter.id for t in batch])
 
+                # Also grade any leftover pending critics (e.g. prior cycle).
+                await apply_pending_critics()
                 completed = auto_done_sweep()
                 ran = len(batch) if batch else 0
                 record_daemon_cycle(ran=ran, auto_done=completed, failed=failed)

@@ -189,6 +189,15 @@ def test_calculate_cost_gemini_flash():
     assert cost == pytest.approx(expected, abs=0.000001)
 
 
+def test_calculate_cost_respects_engine_for_aliases():
+    """composer-2 without engine → Claude; with engine=gemini → Gemini rates."""
+    claude_cost = calculate_cost("composer-2", 100_000, 50_000)
+    gemini_cost = calculate_cost("composer-2", 100_000, 50_000, engine="gemini")
+    pinned = calculate_cost("gemini-3.1-flash-lite", 100_000, 50_000, engine="gemini")
+    assert claude_cost != gemini_cost
+    assert pinned == pytest.approx(0.1, abs=0.000001)
+
+
 def test_calculate_cost_retired_model():
     """Retired model IDs remain costable for old run logs."""
     cost = calculate_cost("claude-opus-4-8", 100_000, 50_000)

@@ -26,3 +26,8 @@ auto_done:
     complexity:
       - fast
       - ultra-fast
+
+critic:
+  mode: unreviewed
+  max_daily_usd: 0.50
+  timeout_seconds: 60

@@ -79,6 +79,8 @@ class GeminiEngine(BaseRetryEngine):
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
         max_tokens: int = 8192,
+        temperature: float | None = None,
+        response_json: bool = False,
     ):
         """One tool-calling turn for the clone lead agent (Gemini function calling)."""
         from .tool_loop import AssistantTurn, ToolCall, anthropic_tools_to_gemini
@@ -89,10 +91,12 @@ class GeminiEngine(BaseRetryEngine):
 
         contents = _gemini_contents_from_messages(messages)
         config_kwargs: dict[str, Any] = {
-            "temperature": 0.7,
+            "temperature": 0.7 if temperature is None else temperature,
             "max_output_tokens": max_tokens,
             "system_instruction": system,
         }
+        if response_json and not tools:
+            config_kwargs["response_mime_type"] = "application/json"
         if tools:
             decls = anthropic_tools_to_gemini(tools)
             config_kwargs["tools"] = [

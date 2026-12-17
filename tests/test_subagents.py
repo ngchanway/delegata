@@ -269,6 +269,11 @@ async def test_spawn_reads_files_changed_from_log(tmp_paths, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_spawn_appends_critic_feedback(tmp_paths, monkeypatch):
+    """Layer A empty-summary failures retry; feedback section is for Layer B.
+
+    With skip_critic=True this only exercises Layer A retries. Real critic
+    feedback append is covered in test_critic_layer_b.py.
+    """
     (tmp_paths / "agents" / "research-default.md").write_text(
         SAMPLE_AGENT_MD, encoding="utf-8"
     )
@@ -287,4 +292,7 @@ async def test_spawn_appends_critic_feedback(tmp_paths, monkeypatch):
     assert isinstance(task_id, str)
     task = find_task_by_id(task_id)
     assert task is not None
-    assert "Critic feedback" in task.body or result["status"] == "completed"
+    # First attempt empty → Layer A fail → retry with force=True → pass.
+    assert calls[0] is False
+    assert True in calls
+    assert result["status"] == "completed"

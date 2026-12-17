@@ -101,8 +101,14 @@ class ClaudeEngine(BaseRetryEngine):
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
         max_tokens: int = 8192,
+        temperature: float | None = None,
+        response_json: bool = False,
     ):
-        """One tool-calling turn for the clone lead agent."""
+        """One tool-calling turn for the clone lead agent.
+
+        ``response_json`` is accepted for API symmetry with Gemini; Claude has
+        no separate JSON response mode, so the system prompt must request JSON.
+        """
         from .tool_loop import AssistantTurn, ToolCall
 
         api_key = self.resolve_api_key()
@@ -115,8 +121,11 @@ class ClaudeEngine(BaseRetryEngine):
             "system": system,
             "messages": messages,
         }
+        if temperature is not None:
+            kwargs["temperature"] = temperature
         if tools:
             kwargs["tools"] = tools
+        _ = response_json  # no native Anthropic JSON mode; prompt requests JSON
 
         response = client.messages.create(**kwargs)
 

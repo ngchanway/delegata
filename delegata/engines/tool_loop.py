@@ -35,6 +35,8 @@ class ToolLoopEngine(Protocol):
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
         max_tokens: int = 8192,
+        temperature: float | None = None,
+        response_json: bool = False,
     ) -> AssistantTurn: ...
 
 

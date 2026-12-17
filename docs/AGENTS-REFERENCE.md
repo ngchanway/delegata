@@ -16,7 +16,7 @@ Profiles are layered. The files in this repository are the generic defaults. A f
 | `sow-generator` | Statement-of-work drafts. |
 | `security-auditor` | Security review of code. |
 | `meta-planner` | Breaks a goal into tasks. |
-| `critic` | Scores worker output. It has no tools and does not spawn. |
+| `critic` | Scores worker output (Layer B). Pinned to Gemini `gemini-3.1-flash-lite`. It has no tools and does not spawn. |
 | `cursor` | Notes for the local Cursor runner. |
 
 Routing lives in `policies/routing.yaml`. See [agent-routing-reference.md](agent-routing-reference.md).

@@ -1,7 +1,8 @@
 import datetime
+import math
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal, cast
 
 import yaml
 
@@ -14,6 +15,12 @@ APPROVAL_TIMEOUT_FALLBACKS = frozenset({"stay_blocked"})
 DEFAULT_REMINDER_AFTER_HOURS = 4.0
 DEFAULT_TIMEOUT_AFTER_HOURS = 24.0
 DEFAULT_TIMEOUT_FALLBACK = "stay_blocked"
+
+CRITIC_MODES = frozenset({"off", "unreviewed", "always"})
+CriticMode = Literal["off", "unreviewed", "always"]
+DEFAULT_CRITIC_MODE: CriticMode = "unreviewed"
+DEFAULT_CRITIC_MAX_DAILY_USD = 0.50
+DEFAULT_CRITIC_TIMEOUT_SECONDS = 60.0
 
 # Fallback rules used when policies/rules.yaml is missing or malformed.
 # Kept in sync with the shipped rules file.
@@ -80,7 +87,21 @@ DEFAULT_RULES: dict[str, Any] = {
     "auto_done": [
         {"type": "knowledge", "approval": "auto", "complexity": ["fast", "ultra-fast"]},
     ],
+    "critic": {
+        "mode": DEFAULT_CRITIC_MODE,
+        "max_daily_usd": DEFAULT_CRITIC_MAX_DAILY_USD,
+        "timeout_seconds": DEFAULT_CRITIC_TIMEOUT_SECONDS,
+    },
 }
+
+
+@dataclass(frozen=True)
+class CriticPolicy:
+    """Layer B critic settings from ``policies/rules.yaml``."""
+
+    mode: CriticMode
+    max_daily_usd: float
+    timeout_seconds: float
 
 
 @dataclass(frozen=True)
@@ -281,7 +302,114 @@ def validate_policy_rules() -> list[str]:
         if rule.get("type") == "ops":
             problems.append("auto_done must not include ops tasks (delegation.md)")
 
+    problems.extend(_validate_critic_section(rules.get("critic")))
+
     return problems
+
+
+def _validate_critic_section(critic: object) -> list[str]:
+    """Validate the optional ``critic:`` block in rules.yaml."""
+    if critic is None:
+        return []
+    if not isinstance(critic, dict):
+        return ["critic must be a mapping"]
+
+    problems: list[str] = []
+    if "mode" in critic:
+        mode = critic["mode"]
+        # YAML 1.1 parses bare `off`/`on` as booleans; treat False as "off".
+        if mode is False:
+            mode = "off"
+        if mode is True or mode not in CRITIC_MODES:
+            allowed = ", ".join(sorted(CRITIC_MODES))
+            problems.append(f"critic.mode must be one of: {allowed} (got {mode!r})")
+
+    if "max_daily_usd" in critic:
+        raw = critic["max_daily_usd"]
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            problems.append("critic.max_daily_usd must be a finite non-negative number")
+        elif not math.isfinite(raw) or raw < 0:
+            problems.append("critic.max_daily_usd must be a finite non-negative number")
+
+    if "timeout_seconds" in critic:
+        raw = critic["timeout_seconds"]
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            problems.append("critic.timeout_seconds must be a finite positive number")
+        elif not math.isfinite(raw) or raw <= 0:
+            problems.append("critic.timeout_seconds must be a finite positive number")
+
+    return problems
+
+
+def critic_policy(rules: dict[str, Any] | None = None) -> CriticPolicy:
+    """Layer B settings from policy, with fail-closed defaults."""
+    loaded = rules if rules is not None else load_policy_rules()
+    section = loaded.get("critic") if isinstance(loaded, dict) else None
+    data = section if isinstance(section, dict) else {}
+
+    mode_raw = data.get("mode", DEFAULT_CRITIC_MODE)
+    # YAML 1.1 parses bare `off` as False; accept that as mode "off".
+    if mode_raw is False:
+        mode_raw = "off"
+    if isinstance(mode_raw, str) and mode_raw in CRITIC_MODES:
+        mode = cast(CriticMode, mode_raw)
+    else:
+        mode = DEFAULT_CRITIC_MODE
+
+    max_daily = data.get("max_daily_usd", DEFAULT_CRITIC_MAX_DAILY_USD)
+    if (
+        isinstance(max_daily, bool)
+        or not isinstance(max_daily, (int, float))
+        or not math.isfinite(max_daily)
+        or max_daily < 0
+    ):
+        max_daily = DEFAULT_CRITIC_MAX_DAILY_USD
+
+    timeout = data.get("timeout_seconds", DEFAULT_CRITIC_TIMEOUT_SECONDS)
+    if (
+        isinstance(timeout, bool)
+        or not isinstance(timeout, (int, float))
+        or not math.isfinite(timeout)
+        or timeout <= 0
+    ):
+        timeout = DEFAULT_CRITIC_TIMEOUT_SECONDS
+
+    return CriticPolicy(
+        mode=mode,
+        max_daily_usd=float(max_daily),
+        timeout_seconds=float(timeout),
+    )
+
+
+def would_skip_human_review(
+    task: TaskFrontmatter,
+    *,
+    complexity: str | None = None,
+    runtime: str | None = None,
+) -> bool:
+    """True when policy would otherwise skip human review after a successful run.
+
+    Used by ``critic.mode: unreviewed`` to decide whether Layer B must run.
+    """
+    if status_after_success(task.approval, task.type) == "done":
+        return True
+    return matches_auto_done(task, complexity=complexity, runtime=runtime)
+
+
+def layer_b_required(
+    task: TaskFrontmatter,
+    *,
+    complexity: str | None = None,
+    runtime: str | None = None,
+    rules: dict[str, Any] | None = None,
+) -> bool:
+    """Whether Layer B should run after Layer A passes for this task."""
+    policy = critic_policy(rules)
+    if policy.mode == "off":
+        return False
+    if policy.mode == "always":
+        return True
+    return would_skip_human_review(task, complexity=complexity, runtime=runtime)
 
 
 def _keyword_pattern(keywords: list[str]) -> re.Pattern[str]:

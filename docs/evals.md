@@ -29,7 +29,8 @@ unique across **all** suites so a capability case can graduate by changing only
   `reference` string. The live LLM critic grades the recorded worker `result`
   against that reference and the task acceptance criteria.
 - Default critic: **Gemini** engine, model **`gemini-3.1-flash-lite`** (pinned;
-  this is separate from the production critic decision in #21).
+  same model id as the production critic in `agents/critic.md`, but the
+  capability harness remains a separate live suite with its own cost cap).
 - Default trials: **`k=3`**. Per case the harness reports trial outcomes plus
   `pass_rate`, `pass_at_k` (at least one trial ok), and `pass_all_k` / `pass^k`
   (every trial ok).
