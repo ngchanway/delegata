@@ -77,7 +77,7 @@ frontmatter — as `approval: auto`; it waits for a fresh approval and a new `ap
 
 ## Alerts
 
-The bot's 60-second tick also sends failure and approval alerts queued by the daemon and the run loop, to the allow-listed private chats only. They bypass quiet hours, retry with backoff, and show up in `delegata doctor` if they cannot be delivered. See [notifications.md](notifications.md).
+The bot's 60-second tick also sends failure and approval alerts queued by the daemon and the run loop, to the allow-listed private chats only. They bypass quiet hours, retry with backoff, and show up in `delegata doctor` if they cannot be delivered. Waiting and reminder alerts carry Approve/Reject; timeout alerts are informational after the task was blocked fail-closed. See [notifications.md](notifications.md).
 
 A failed send of a briefing or a held reply no longer loses it: it stays queued and is retried on the next tick, and a held reply that still fails after 5 ticks is dropped and reported as an alert failure.
 

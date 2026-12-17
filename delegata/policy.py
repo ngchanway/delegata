@@ -1,4 +1,6 @@
+import datetime
 import re
+from dataclasses import dataclass
 from typing import Any
 
 import yaml
@@ -6,6 +8,12 @@ import yaml
 from .deps import build_task_index, dependencies_satisfied
 from .paths import PATHS
 from .types import Approval, TaskFile, TaskFrontmatter, TaskStatus, TaskType
+
+# Fail-closed: a pending approval that times out stays blocked. Never auto-approve.
+APPROVAL_TIMEOUT_FALLBACKS = frozenset({"stay_blocked"})
+DEFAULT_REMINDER_AFTER_HOURS = 4.0
+DEFAULT_TIMEOUT_AFTER_HOURS = 24.0
+DEFAULT_TIMEOUT_FALLBACK = "stay_blocked"
 
 # Fallback rules used when policies/rules.yaml is missing or malformed.
 # Kept in sync with the shipped rules file.
@@ -62,6 +70,9 @@ DEFAULT_RULES: dict[str, Any] = {
             "purchase",
             "billing",
         ],
+        "reminder_after_hours": DEFAULT_REMINDER_AFTER_HOURS,
+        "timeout_after_hours": DEFAULT_TIMEOUT_AFTER_HOURS,
+        "timeout_fallback": DEFAULT_TIMEOUT_FALLBACK,
     },
     "status_after_success": {
         "done": [{"type": "knowledge", "approval": "auto"}],
@@ -70,6 +81,99 @@ DEFAULT_RULES: dict[str, Any] = {
         {"type": "knowledge", "approval": "auto", "complexity": ["fast", "ultra-fast"]},
     ],
 }
+
+
+@dataclass(frozen=True)
+class ApprovalWaitingPolicy:
+    """Reminder and timeout for a queued ``approval: required`` task.
+
+    ``None`` durations mean that step is disabled. ``fallback`` is always a
+    value from ``APPROVAL_TIMEOUT_FALLBACKS`` (today only ``stay_blocked``).
+    """
+
+    reminder_after: datetime.timedelta | None
+    timeout_after: datetime.timedelta | None
+    fallback: str
+    reminder_hours: float | None = None
+    timeout_hours: float | None = None
+
+
+def _parse_hours(raw: object, *, field: str) -> tuple[float | None, list[str]]:
+    """Parse a duration-in-hours field.
+
+    ``0``, ``false``, or ``null`` → disabled (``None`` hours). Positive numbers
+    are enabled. ``True`` and other non-numbers are validation problems.
+    """
+    if raw is None or raw is False:
+        return None, []
+    if isinstance(raw, bool):
+        return None, [
+            f"approval.{field} must be a non-negative number "
+            "(or 0/false/null to disable)"
+        ]
+    if isinstance(raw, (int, float)):
+        if raw < 0:
+            return None, [f"approval.{field} must be >= 0"]
+        if raw == 0:
+            return None, []
+        return float(raw), []
+    return None, [
+        f"approval.{field} must be a non-negative number (or 0/false/null to disable)"
+    ]
+
+
+def approval_waiting_policy(
+    rules: dict[str, Any] | None = None,
+) -> ApprovalWaitingPolicy:
+    """Reminder/timeout settings from policy, with fail-closed defaults.
+
+    Omitted keys use the shipped defaults (4h reminder, 24h timeout,
+    ``stay_blocked``). Invalid fallback values fall back to ``stay_blocked``
+    rather than auto-approving.
+    """
+    loaded = rules if rules is not None else load_policy_rules()
+    approval = loaded.get("approval") if isinstance(loaded, dict) else None
+    section = approval if isinstance(approval, dict) else {}
+
+    if "reminder_after_hours" in section:
+        parsed, problems = _parse_hours(
+            section["reminder_after_hours"], field="reminder_after_hours"
+        )
+        # Invalid values fall back to the default rather than disabling quietly.
+        reminder_hours = DEFAULT_REMINDER_AFTER_HOURS if problems else parsed
+    else:
+        reminder_hours = DEFAULT_REMINDER_AFTER_HOURS
+
+    if "timeout_after_hours" in section:
+        parsed, problems = _parse_hours(
+            section["timeout_after_hours"], field="timeout_after_hours"
+        )
+        timeout_hours = DEFAULT_TIMEOUT_AFTER_HOURS if problems else parsed
+    else:
+        timeout_hours = DEFAULT_TIMEOUT_AFTER_HOURS
+
+    raw_fallback = section.get("timeout_fallback", DEFAULT_TIMEOUT_FALLBACK)
+    fallback = (
+        raw_fallback
+        if isinstance(raw_fallback, str) and raw_fallback in APPROVAL_TIMEOUT_FALLBACKS
+        else DEFAULT_TIMEOUT_FALLBACK
+    )
+
+    return ApprovalWaitingPolicy(
+        reminder_after=(
+            datetime.timedelta(hours=reminder_hours)
+            if reminder_hours is not None
+            else None
+        ),
+        timeout_after=(
+            datetime.timedelta(hours=timeout_hours)
+            if timeout_hours is not None
+            else None
+        ),
+        fallback=fallback,
+        reminder_hours=reminder_hours,
+        timeout_hours=timeout_hours,
+    )
 
 
 def load_policy_rules() -> dict[str, Any]:
@@ -125,6 +229,37 @@ def validate_policy_rules() -> list[str]:
                 problems.append(f"approval.required_types: unknown task type '{t}'")
         if not isinstance(approval.get("external_action_keywords", []), list):
             problems.append("approval.external_action_keywords must be a list")
+
+        reminder_hours: float | None = DEFAULT_REMINDER_AFTER_HOURS
+        timeout_hours: float | None = DEFAULT_TIMEOUT_AFTER_HOURS
+        if "reminder_after_hours" in approval:
+            reminder_hours, hour_problems = _parse_hours(
+                approval["reminder_after_hours"], field="reminder_after_hours"
+            )
+            problems.extend(hour_problems)
+        if "timeout_after_hours" in approval:
+            timeout_hours, hour_problems = _parse_hours(
+                approval["timeout_after_hours"], field="timeout_after_hours"
+            )
+            problems.extend(hour_problems)
+        if (
+            reminder_hours is not None
+            and timeout_hours is not None
+            and reminder_hours >= timeout_hours
+        ):
+            problems.append(
+                "approval.reminder_after_hours must be less than "
+                "approval.timeout_after_hours when both are enabled"
+            )
+
+        if "timeout_fallback" in approval:
+            fallback = approval["timeout_fallback"]
+            if fallback not in APPROVAL_TIMEOUT_FALLBACKS:
+                allowed = ", ".join(sorted(APPROVAL_TIMEOUT_FALLBACKS))
+                problems.append(
+                    f"approval.timeout_fallback must be one of: {allowed} "
+                    f"(got {fallback!r})"
+                )
 
     done_rules = (rules.get("status_after_success") or {}).get("done", [])
     for rule in done_rules:

@@ -10,8 +10,9 @@ a lock file so the daemon, the CLI and the bot can write it safely. It holds:
 
 * ``events``: pending and recently finished events,
 * ``dead``: events that could not be delivered (kept so ``doctor`` can show them),
-* ``approvals``: when each waiting approval was first noticed (``first_seen``),
-  so the task file format needs no new field,
+* ``approvals``: per-episode tracking for queued ``approval: required`` tasks
+  (``first_seen``, whether a reminder was sent), so the task file format needs
+  no new field. Reminder and timeout durations come from ``policies/rules.yaml``,
 * ``last_failure``: the most recent delivery failure (error type only).
 
 Delivery is at-least-once: a crash between a send and its bookkeeping can repeat
@@ -39,8 +40,18 @@ from .types import TaskFile
 
 KIND_RUN_FAILED = "run_failed"
 KIND_APPROVAL_WAITING = "approval_waiting"
+KIND_APPROVAL_REMINDER = "approval_reminder"
+KIND_APPROVAL_TIMEOUT = "approval_timeout"
 KIND_NOTIFIER_FAILED = "notifier_failed"
-KINDS = (KIND_RUN_FAILED, KIND_APPROVAL_WAITING, KIND_NOTIFIER_FAILED)
+KINDS = (
+    KIND_RUN_FAILED,
+    KIND_APPROVAL_WAITING,
+    KIND_APPROVAL_REMINDER,
+    KIND_APPROVAL_TIMEOUT,
+    KIND_NOTIFIER_FAILED,
+)
+# Alerts that still need Approve/Reject while the task is queued + required.
+APPROVAL_ACTIONABLE_KINDS = frozenset({KIND_APPROVAL_WAITING, KIND_APPROVAL_REMINDER})
 
 STATUS_PENDING = "pending"
 STATUS_SENT = "sent"
@@ -85,10 +96,21 @@ class Event:
 
 
 @dataclass
+class ApprovalEpisode:
+    """One stretch of waiting for approval on a task (outbox-only state)."""
+
+    first_seen: str
+    reminded: bool = False
+
+    def as_dict(self) -> dict[str, str | bool]:
+        return {"first_seen": self.first_seen, "reminded": self.reminded}
+
+
+@dataclass
 class Outbox:
     events: list[Event] = field(default_factory=list)
     dead: list[Event] = field(default_factory=list)
-    approvals: dict[str, str] = field(default_factory=dict)
+    approvals: dict[str, ApprovalEpisode] = field(default_factory=dict)
     last_failure: dict[str, str] = field(default_factory=dict)
 
 
@@ -241,11 +263,27 @@ def _from_json(loaded: object) -> Outbox:
             box.dead.append(event)
     approvals = data.get("approvals") or {}
     if isinstance(approvals, dict):
-        box.approvals = {str(k): str(v) for k, v in approvals.items()}
+        for key, raw in approvals.items():
+            episode = _approval_from(raw)
+            if episode is not None:
+                box.approvals[str(key)] = episode
     failure = data.get("last_failure") or {}
     if isinstance(failure, dict):
         box.last_failure = {str(k): str(v) for k, v in failure.items()}
     return box
+
+
+def _approval_from(raw: object) -> ApprovalEpisode | None:
+    """Read an approval episode. Legacy values were a bare ``first_seen`` string."""
+    if isinstance(raw, str) and raw:
+        return ApprovalEpisode(first_seen=raw)
+    if isinstance(raw, dict):
+        first_seen = raw.get("first_seen")
+        if isinstance(first_seen, str) and first_seen:
+            return ApprovalEpisode(
+                first_seen=first_seen, reminded=bool(raw.get("reminded"))
+            )
+    return None
 
 
 def _read(path: Path) -> tuple[Outbox, bool]:
@@ -263,7 +301,7 @@ def _write(path: Path, box: Outbox) -> None:
         "version": 1,
         "events": [asdict(e) for e in box.events],
         "dead": [asdict(e) for e in box.dead],
-        "approvals": box.approvals,
+        "approvals": {k: v.as_dict() for k, v in box.approvals.items()},
         "last_failure": box.last_failure,
     }
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -515,16 +553,54 @@ def record_run_failed(
         return None
 
 
+def _format_hours(hours: float) -> str:
+    return f"{hours:g}"
+
+
+def _apply_stay_blocked(task: TaskFile, *, hours: float) -> bool:
+    """Fail-closed timeout: block the task, keep ``approval: required`` + ``gated``.
+
+    Returns False if the task file could not be updated.
+    """
+    from .markdown import write_task_file
+    from .tasks import find_task_by_id
+
+    try:
+        live = find_task_by_id(task.frontmatter.id) or task
+        frontmatter = live.frontmatter
+        frontmatter.status = "blocked"
+        frontmatter.approval = "required"
+        frontmatter.gated = True
+        frontmatter.last_error = (
+            f"Approval timed out after {_format_hours(hours)}h waiting; "
+            "stays blocked until approved (timeout_fallback=stay_blocked)"
+        )
+        write_task_file(Path(live.path), frontmatter, live.body)
+        # Keep the caller's copy in sync when it is the same episode.
+        task.frontmatter.status = frontmatter.status
+        task.frontmatter.approval = frontmatter.approval
+        task.frontmatter.gated = frontmatter.gated
+        task.frontmatter.last_error = frontmatter.last_error
+        return True
+    except Exception as exc:  # noqa: BLE001
+        _internal_error("apply approval timeout", exc)
+        return False
+
+
 def scan_approvals(
     tasks: list[TaskFile] | None = None, now: datetime.datetime | None = None
 ) -> list[Event]:
-    """Notice tasks newly waiting for approval and queue one alert per episode.
+    """Notice waiting approvals; queue waiting/reminder/timeout alerts.
 
-    ``first_seen`` lives in the outbox, not in the task file. A task that is
-    approved (or removed) leaves the table, so waiting again starts a new episode.
+    ``first_seen`` (and whether a reminder was sent) lives in the outbox, not in
+    the task file. A task that is approved, timed out, or removed leaves the
+    table, so waiting again starts a new episode. Reminder and timeout durations
+    come from ``approval_waiting_policy()`` (defaults: 4h / 24h / stay_blocked).
     """
     moment = _now(now)
     try:
+        from .policy import approval_waiting_policy
+
         if tasks is None:
             from .tasks import list_work_tasks
 
@@ -534,31 +610,107 @@ def scan_approvals(
             for t in tasks
             if t.frontmatter.approval == "required" and t.frontmatter.status == "queued"
         }
+        policy = approval_waiting_policy()
         with _transaction(moment) as box:
             for gone in set(box.approvals) - set(waiting):
                 del box.approvals[gone]
             created: list[Event] = []
             for task_id, task in waiting.items():
-                if task_id in box.approvals:
-                    continue
-                first_seen = _stamp(moment)
-                box.approvals[task_id] = first_seen
+                episode = box.approvals.get(task_id)
                 confidential = _confidential(task)
-                event = _add_event(
-                    box,
-                    kind=KIND_APPROVAL_WAITING,
-                    task_id=task_id,
-                    title=""
+                title = (
+                    ""
                     if confidential
-                    else one_line(task.frontmatter.title, TITLE_LIMIT),
-                    detail="",
-                    dedup_key=f"{KIND_APPROVAL_WAITING}:{task_id}:{first_seen}",
-                    window=None,
-                    confidential=confidential,
-                    now=moment,
+                    else one_line(task.frontmatter.title, TITLE_LIMIT)
                 )
-                if event is not None:
-                    created.append(event)
+                if episode is None:
+                    first_seen = _stamp(moment)
+                    box.approvals[task_id] = ApprovalEpisode(first_seen=first_seen)
+                    event = _add_event(
+                        box,
+                        kind=KIND_APPROVAL_WAITING,
+                        task_id=task_id,
+                        title=title,
+                        detail="",
+                        dedup_key=f"{KIND_APPROVAL_WAITING}:{task_id}:{first_seen}",
+                        window=None,
+                        confidential=confidential,
+                        now=moment,
+                    )
+                    if event is not None:
+                        created.append(event)
+                    continue
+
+                first_seen_at = _parse(episode.first_seen)
+                if first_seen_at is None:
+                    continue
+                age = moment - first_seen_at
+
+                # Timeout first: if both fire on the same cycle, the task blocks
+                # and the reminder is moot.
+                if (
+                    policy.timeout_after is not None
+                    and policy.timeout_hours is not None
+                    and age >= policy.timeout_after
+                ):
+                    if not _apply_stay_blocked(task, hours=policy.timeout_hours):
+                        continue
+                    del box.approvals[task_id]
+                    detail = (
+                        ""
+                        if confidential
+                        else (
+                            f"Timed out after {_format_hours(policy.timeout_hours)}h; "
+                            "stays blocked until approved"
+                        )
+                    )
+                    event = _add_event(
+                        box,
+                        kind=KIND_APPROVAL_TIMEOUT,
+                        task_id=task_id,
+                        title=title,
+                        detail=detail,
+                        dedup_key=(
+                            f"{KIND_APPROVAL_TIMEOUT}:{task_id}:{episode.first_seen}"
+                        ),
+                        window=None,
+                        confidential=confidential,
+                        now=moment,
+                    )
+                    if event is not None:
+                        created.append(event)
+                    continue
+
+                if (
+                    policy.reminder_after is not None
+                    and policy.reminder_hours is not None
+                    and not episode.reminded
+                    and age >= policy.reminder_after
+                ):
+                    episode.reminded = True
+                    detail = (
+                        ""
+                        if confidential
+                        else (
+                            f"Still waiting after "
+                            f"{_format_hours(policy.reminder_hours)}h"
+                        )
+                    )
+                    event = _add_event(
+                        box,
+                        kind=KIND_APPROVAL_REMINDER,
+                        task_id=task_id,
+                        title=title,
+                        detail=detail,
+                        dedup_key=(
+                            f"{KIND_APPROVAL_REMINDER}:{task_id}:{episode.first_seen}"
+                        ),
+                        window=None,
+                        confidential=confidential,
+                        now=moment,
+                    )
+                    if event is not None:
+                        created.append(event)
             return created
     except Exception as exc:  # noqa: BLE001
         _internal_error("scan approvals", exc)

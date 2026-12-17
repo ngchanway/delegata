@@ -15,7 +15,9 @@ Always set `approval: required` (or block auto-run) for:
 
 ### Exception: notices to the owner
 
-A notice to the owner's own allow-listed private Telegram chat is not an "external message" and needs no approval. It is the same channel as the daily briefing. The exception covers alerts about run failures, approvals waiting, and failed alert delivery, and nothing else. Anything sent to another person, group, channel or service still needs approval, and integration adapters stay draft-only.
+A notice to the owner's own allow-listed private Telegram chat is not an "external message" and needs no approval. It is the same channel as the daily briefing. The exception covers alerts about run failures, approvals waiting (including reminders and timeouts), and failed alert delivery, and nothing else. Anything sent to another person, group, channel or service still needs approval, and integration adapters stay draft-only.
+
+Pending approvals have a reminder and timeout policy in `policies/rules.yaml` (defaults: remind after 4 hours, time out after 24 hours, fallback `stay_blocked`). Timeout never auto-approves: the task becomes `status: blocked` with `approval: required` (and sticky `gated`) until a human approves after reopen/retry.
 
 ## Approval: auto
 

@@ -280,6 +280,86 @@ def test_text_naming_a_confidential_term_is_withheld_line_by_line(tmp_paths):
     assert "This update is about a confidential project." in out.text
 
 
+@pytest.mark.asyncio
+async def test_reminder_alert_has_approve_reject_buttons(tmp_paths):
+    settings([11])
+    task = create_task_from_text("Send email to stakeholders", task_type="ops")
+    notify.scan_approvals(now=at())
+    notify.scan_approvals(now=at(4 * 60))
+    # Deliver only the reminder (waiting was already "sent" by marking).
+    box = outbox()
+    for event in box["events"]:
+        if event["kind"] == "approval_waiting":
+            event["status"] = "sent"
+            event["sent_at"] = notify._stamp(at())
+    notify.outbox_path().write_text(json.dumps(box), encoding="utf-8")
+
+    bot = FakeBot()
+    await deliver_outbox(bot, now=at(4 * 60), throttle=throttle(), markup=_markup)
+    (message,) = bot.sent
+    assert message["text"].startswith(f"Approval reminder: {task.frontmatter.id}")
+    assert "Still waiting after 4h" in message["text"]
+    approve, reject = message["reply_markup"].inline_keyboard[0]
+    assert (approve.text, reject.text) == ("Approve", "Reject")
+
+    replies = handle_callback(
+        user_id=11, chat_id=11, data=approve.callback_data, now=at(4 * 60 + 1)
+    )
+    assert "confirm" in replies[0].text.lower()
+    still = require(find_task_by_id(task.frontmatter.id))
+    assert still.frontmatter.approval == "required"
+
+
+@pytest.mark.asyncio
+async def test_timeout_alert_has_no_buttons_and_confidential_redacts(tmp_paths):
+    settings([11], confidential_projects=["client-alpha"])
+    secret = make_task(
+        task_id="2026-06-01-acme-deal",
+        title="Acme deal",
+        approval="required",
+        project="client-alpha",
+    )
+    plain = make_task(task_id="plain", title="Plain job", approval="required")
+    write_work_task(secret)
+    write_work_task(plain)
+    notify.scan_approvals(now=at())
+    notify.scan_approvals(now=at(24 * 60))
+    raw = notify.outbox_path().read_text(encoding="utf-8")
+    assert "Acme" not in raw
+
+    bot = FakeBot()
+    await deliver_outbox(bot, now=at(24 * 60), throttle=throttle(), markup=_markup)
+    text = bot.sent[0]["text"]
+    assert "Acme" not in text and "acme" not in text.lower()
+    assert "A confidential task's approval timed out and stays blocked." in text
+    assert "Approval timed out: plain — Plain job" in text
+    # Timeout alerts are informational; no Approve/Reject on a blocked task.
+    markup = bot.sent[0]["reply_markup"]
+    assert markup is None or markup.inline_keyboard == []
+
+
+@pytest.mark.asyncio
+async def test_stale_reminder_is_skipped_after_approve(tmp_paths):
+    settings([11])
+    task = make_task(task_id="gate", approval="required")
+    write_work_task(task)
+    notify.scan_approvals(now=at())
+    notify.scan_approvals(now=at(4 * 60))
+    box = outbox()
+    for event in box["events"]:
+        if event["kind"] == "approval_waiting":
+            event["status"] = "sent"
+            event["sent_at"] = notify._stamp(at())
+    notify.outbox_path().write_text(json.dumps(box), encoding="utf-8")
+
+    task.frontmatter.approval = "auto"
+    write_work_task(task)
+    bot = FakeBot()
+    report = await deliver_outbox(bot, now=at(4 * 60 + 1), throttle=throttle())
+    assert bot.sent == [] and report.skipped == 1
+    assert outbox()["events"][-1]["status"] == "skipped"
+
+
 # --- failure handling -----------------------------------------------------------------
 
 
