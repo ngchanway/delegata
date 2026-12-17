@@ -126,9 +126,11 @@ uv run ruff check .
 uv run python -m pytest --cov=delegata --cov-report=term --cov-report=json
 uv run python scripts/check_coverage.py
 bash scripts/smoke.sh
+uv run delegata eval run --suite regression --json eval-results.json
 uv run delegata policy validate
 uv run python scripts/check_agents_md.py
 bash scripts/gitleaks.sh
+uv run basedpyright
 ```
 
 Install the local git hooks (gitleaks before commit, ruff and pytest before push, and no direct push to `main`):

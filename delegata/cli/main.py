@@ -17,6 +17,7 @@ from .commands.telegram import telegram
 
 
 @click.group(invoke_without_command=True)
+@click.version_option(package_name="delegata")
 @click.pass_context
 def main(ctx):
     """Delegata — talk to your clone, or use the task commands."""

@@ -7,8 +7,8 @@ body:
     id: version
     attributes:
       label: Version
-      description: The version field in pyproject.toml, or the git revision.
-      placeholder: 0.1.0
+      description: Output of `delegata --version` (or the git revision if the CLI is unavailable).
+      placeholder: delegata, version 0.2.0
     validations:
       required: true
   - type: input
