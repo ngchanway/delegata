@@ -3,6 +3,20 @@
 # Loaded by delegata/sandbox.py. The local backend refuses to start unless its
 # runner executable is allowed, and the composed command matches no denied
 # pattern. Denied patterns are also checked against task text at policy time.
+#
+# mode: none | os
+#   none — allowlist/denylist only (default; backwards compatible)
+#   os   — wrap the runner in sandbox-exec (macOS) or bwrap (Linux): writes
+#          limited to the task repo + a dedicated temp dir, network off by
+#          default, scrubbed environment. Fails closed if the wrapper is
+#          missing; never falls back to unconfined execution.
+#          Confines writes and network, not reads of $HOME / ~/.ssh / .env.
+# allow_network: only meaningful when mode is os (default false).
+# An empty, comment-only, or mode: null file fails closed when present;
+# only a missing file (or omitting the mode key) defaults to none.
+
+mode: none
+allow_network: false
 
 # Executables permitted as the local agent runner (DELEGATA_LOCAL_RUNNER)
 allowed_runners: [cursor-agent, claude, codex, cursor]

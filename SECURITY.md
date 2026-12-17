@@ -13,7 +13,8 @@ Report:
 - leaked secrets or credentials
 - a way to make an integration adapter send a message, email, or pull request
 - a way to bypass an approval gate or to auto-complete an ops task or a local-runtime code task
-- a sandbox bypass (denied command patterns, disallowed runners, runtime limits)
+- a sandbox bypass (denied command patterns, disallowed runners, runtime limits,
+  or `sandbox.mode: os` confinement / fail-closed behaviour)
 
 Do not include personal, employer, or client material in the report.
 

@@ -12,6 +12,12 @@ from delegata.markdown import read_task_file
 from delegata.paths import PATHS, home_inside_repo, home_resolution
 from delegata.policy import validate_policy_rules
 from delegata.projects import validate_project_registry
+from delegata.sandbox import (
+    SandboxConfigError,
+    load_sandbox_policy,
+    os_sandbox_wrapper_info,
+    validate_sandbox_policy,
+)
 from delegata.tasks import list_task_files, list_work_tasks
 
 
@@ -77,6 +83,12 @@ def doctor():
         not policy_problems,
         "policies/rules.yaml loads and is valid",
         "; ".join(policy_problems) if policy_problems else "",
+    )
+    sandbox_problems = validate_sandbox_policy()
+    problems += report(
+        not sandbox_problems,
+        "policies/sandbox.yaml loads and is valid",
+        "; ".join(sandbox_problems) if sandbox_problems else "",
     )
 
     # Project registry
@@ -164,6 +176,7 @@ def doctor():
     else:
         click.echo("  ✓ No blocked tasks")
 
+    problems += _sandbox_section(report)
     problems += _notifications_section(report)
 
     # Inbox parses
@@ -192,6 +205,43 @@ def _local(stamp: str) -> str:
         )
     except ValueError:
         return stamp
+
+
+def _sandbox_section(report) -> int:
+    """OS sandbox mode and wrapper availability. Returns problem count."""
+    click.echo("\nSandbox:")
+    try:
+        policy = load_sandbox_policy()
+    except SandboxConfigError as e:
+        return report(False, "sandbox.mode", str(e))
+
+    info = os_sandbox_wrapper_info()
+    detail = str(info["detail"])
+    problems = 0
+    problems += report(
+        True,
+        f"sandbox.mode = {policy.mode}",
+        (
+            f"allow_network={policy.allow_network}"
+            if policy.mode == "os"
+            else "allowlist/denylist only"
+        ),
+    )
+    if policy.mode == "os":
+        problems += report(
+            bool(info["available"]),
+            f"OS sandbox wrapper ({info['wrapper'] or 'unsupported'})",
+            (
+                detail
+                if info["available"]
+                else f"{detail} — mode is os; local runners will be blocked"
+            ),
+        )
+    else:
+        click.echo(
+            f"  ✓ OS sandbox wrapper — {detail} (not required when mode is none)"
+        )
+    return problems
 
 
 def _notifications_section(report) -> int:

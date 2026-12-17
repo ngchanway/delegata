@@ -71,7 +71,7 @@ Credentials resolve keyring, then `$DELEGATA_HOME/.env`, then the shell environm
 - **ClaudeEngine** - Anthropic API + Bedrock
 - **GeminiEngine** - Google Gemini API (formerly AntigravityEngine)
 - **CodexEngine** - OpenAI API
-- **LocalAgentEngine** (`local.py`) - Tool-capable backend: launches a CLI agent (default `cursor-agent`) in the task repo under `policies/sandbox.yaml` constraints
+- **LocalAgentEngine** (`local.py`) - Tool-capable backend: launches a CLI agent (default `cursor-agent`) in the task repo under `policies/sandbox.yaml` constraints (allowlist/denylist always; optional `mode: os` OS wrapper)
 - **selector.py / models.py** - Smart engine + model selection by availability, complexity, cost
 - **constants.py** - Canonical engine names (`claude`, `gemini`, `codex`) and aliases
 
@@ -158,7 +158,31 @@ engine: claude | gemini | codex
 
 ### Policy Files
 - `policies/rules.yaml` — type inference, approval, status_after_success, auto_done, critic, optional `max_daily_cost_usd` (daemon UTC-day spend cap)
-- `policies/sandbox.yaml` — allowed runners, denied patterns, max runtime for local execution
+- `policies/sandbox.yaml` — allowed runners, denied patterns, max runtime, and optional `mode: os` OS-level confinement for local execution (see below)
+
+### Local runner sandbox (`policies/sandbox.yaml`)
+
+Always enforced (both modes): `allowed_runners` allowlist, regex `denied_patterns`, and `max_runtime_seconds`.
+
+Optional OS confinement via `mode`:
+
+| `mode` | Behaviour |
+|---|---|
+| `none` (default) | Allowlist/denylist only. Backwards compatible. |
+| `os` | Wrap the local runner in `sandbox-exec` (macOS) or `bwrap` (Linux). Writes only to the resolved task repo and a dedicated temp directory; network denied unless `allow_network: true`; environment scrubbed (no inherited API keys/tokens). |
+
+Fail-closed guarantees:
+
+- Unknown `mode`, explicit `mode: null`, empty/comment-only/`null` `sandbox.yaml` (when the file exists), or broken/unreadable YAML → block the run (never fall back to unconfined). A **missing** file still defaults to `mode: none`; omitting the `mode` key in an otherwise valid mapping also defaults to `none`.
+- `mode: os` when the platform wrapper is missing or the OS is unsupported → block the run (never fall back to unconfined).
+- `delegata doctor` reports `sandbox.mode` and wrapper availability; `delegata policy validate` checks the file.
+
+**Read-isolation boundary:** `sandbox.mode: os` confines **writes** (repo + temp only) and **network** (off by default). It does **not** confine **reads**. The runner can still read `$HOME`, `~/.ssh`, `.env`, and other host files via the read-only root. That matters especially if you set `allow_network: true`, because a compromised or overly broad runner could exfiltrate those files. Prefer keeping secrets out of paths the runner can read, and leave network off unless you need it.
+
+Other limitations: Seatbelt/`bwrap` confine the runner process tree, not cloud APIs the runner may call with its own credentials file on disk inside the allowed write roots.
+
+Also under policy / project config:
+
 - `policies/integrations.yaml` — adapter enablement (all disabled by default)
 - `projects/registry.yaml` — project name/alias → repo + default agent
 

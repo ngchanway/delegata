@@ -74,7 +74,7 @@ bash scripts/wheel_smoke.sh
 1. Adapters in `delegata/integrations.py` only write drafts. Never add code that sends messages, emails, PRs or other external actions.
 2. Approval gates in `delegata/policy.py`, `delegata/run.py` and `delegata/daemon.py` must keep blocking approval-required tasks. Ops and local-runtime code tasks can never auto-complete.
 3. Do not edit `policies/rules.yaml` or `policies/sandbox.yaml` to loosen rules unless the human explicitly asks in this session. The improver must never edit them.
-4. Keep sandbox limits (allowed runners, denied patterns, max runtime) enforced before any subprocess starts.
+4. Keep sandbox limits (allowed runners, denied patterns, max runtime) enforced before any subprocess starts. When `sandbox.mode: os`, wrap local runners in `sandbox-exec`/`bwrap` with a scrubbed env and fail closed if the wrapper is missing — never fall back to unconfined.
 5. The generator never grades its own output; evals use a separate critic. Golden cases in `evals/golden/` are `suite: regression` (default, must stay green; gates CI via `uv run delegata eval run --suite regression`) or `suite: capability` (live LLM critic vs hand-labelled `reference`, tracked only, never gating; weekly workflow in `.github/workflows/eval-capability.yml` with a `$0.50` cap — see `docs/evals.md`). Case ids must be unique across all suites, so a capability case can graduate to regression by changing only `suite`. Never delete or weaken a regression case to make it pass. Do not mix capability work into the production critic enablement issue (#21).
 6. Any change to the points above needs a test that proves the gate still holds.
 
