@@ -610,6 +610,60 @@ def test_stale_pending_cannot_approve_after_task_changes(tmp_paths):
     )
 
 
+def test_approve_reject_retry_requires_fresh_approval(tmp_paths):
+    """Live #13 finding: Approve → Reject → Retry must not leave approval: auto."""
+    from delegata.daemon import runnable_queued_tasks
+    from delegata.policy import needs_approval_before_run
+
+    _settings([30])
+    now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+    later = datetime(2026, 6, 1, 12, 1, tzinfo=UTC)
+
+    task = create_task_from_text("deploy to production now", task_type="ops")
+    assert task.frontmatter.approval == "required"
+    token = "f0e1d2c3"
+    save_state(BotState(tokens={token: task.frontmatter.id}))
+
+    handle_callback(
+        user_id=30,
+        chat_id=30,
+        data=f"a:{token}",
+        now=now,
+    )
+    handle_callback(
+        user_id=30,
+        chat_id=30,
+        data=f"c:{token}",
+        now=later,
+    )
+    assert require(find_task_by_id(task.frontmatter.id)).frontmatter.approval == "auto"
+
+    reject_replies = handle_callback(
+        user_id=30,
+        chat_id=30,
+        data=f"r:{token}",
+        now=later,
+    )
+    assert reject_replies
+    blocked = require(find_task_by_id(task.frontmatter.id))
+    assert blocked.frontmatter.status == "blocked"
+    assert blocked.frontmatter.approval == "required"
+
+    retry_replies = handle_text(
+        user_id=30,
+        chat_id=30,
+        text=f"/retry {task.frontmatter.id}",
+        now=later,
+    )
+    assert any("Queued again" in reply.text for reply in retry_replies)
+    requeued = require(find_task_by_id(task.frontmatter.id))
+    assert requeued.frontmatter.status == "queued"
+    assert requeued.frontmatter.approval == "required"
+    assert needs_approval_before_run(requeued.frontmatter)
+    assert runnable_queued_tasks(limit=10) == []
+    assert any("approval: required" in reply.text for reply in retry_replies)
+
+
 def test_reject_and_retry_clear_pending_before_confirm(tmp_paths):
     from delegata.tasks import reject_task
 

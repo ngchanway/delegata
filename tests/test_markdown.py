@@ -16,6 +16,7 @@ def full_frontmatter() -> TaskFrontmatter:
         agent="code-default",
         approval="required",
         created="2026-01-01",
+        gated=True,
         project="example-org",
         repo="/tmp/some-repo",
         org="example-org",
@@ -64,6 +65,7 @@ def test_round_trip_minimal_fields(tmp_path):
         "investor_visible:",
         "trello_card_id:",
         "depends_on:",
+        "gated:",
     ):
         assert absent not in raw
 
@@ -78,6 +80,7 @@ def test_read_defaults_for_missing_metadata(tmp_path):
     assert task.frontmatter.status == "queued"
     assert task.frontmatter.priority == "normal"
     assert task.frontmatter.approval == "auto"
+    assert task.frontmatter.gated is False
     assert task.frontmatter.depends_on == []
     assert task.frontmatter.investor_visible is False
 

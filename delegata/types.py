@@ -20,6 +20,10 @@ class TaskFrontmatter:
     agent: str
     approval: Approval
     created: str
+    # Sticky gate: once a task has been ``approval: required`` (policy or
+    # explicit frontmatter), survives Approve so Reject can restore required.
+    # Absent in older task files; treated as False.
+    gated: bool = False
     project: str | None = None
     repo: str | None = None
     org: str | None = None  # Organization slug, for example example-org

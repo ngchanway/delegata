@@ -222,6 +222,77 @@ def test_scan_ignores_auto_and_non_queued(tmp_paths):
     assert notify.scan_approvals(tasks, now=at()) == []
 
 
+def test_approve_reject_reopen_starts_new_approval_episode(tmp_paths):
+    """Reject restores required; reopen must queue a fresh approval_waiting alert."""
+    from delegata.tasks import approve_task, reject_task, reopen_task
+
+    write_work_task(
+        make_task(
+            task_id="gate",
+            title="Deploy the canary",
+            task_type="ops",
+            approval="required",
+            body="deploy to production",
+            agent="ops-default",
+        )
+    )
+    first = notify.scan_approvals(now=at())
+    assert [e.kind for e in first] == ["approval_waiting"]
+
+    require(approve_task("gate"))
+    assert notify.scan_approvals(now=at(1)) == []
+    assert read_box()["approvals"] == {}
+
+    require(reject_task("gate", "not yet"))
+    # Blocked + required: still not waiting.
+    assert notify.scan_approvals(now=at(2)) == []
+    assert read_box()["approvals"] == {}
+
+    reopened, error = reopen_task("gate")
+    assert error is None
+    assert reopened is not None
+    assert reopened.frontmatter.approval == "required"
+    assert reopened.frontmatter.status == "queued"
+
+    second = notify.scan_approvals(now=at(3))
+    assert [e.kind for e in second] == ["approval_waiting"]
+    assert read_box()["approvals"] == {"gate": notify._stamp(at(3))}
+    assert len(read_box()["events"]) == 2
+
+
+def test_manual_required_approve_reject_reopen_starts_new_approval_episode(tmp_paths):
+    """Explicit knowledge required (no policy keywords) still gets a fresh alert."""
+    from delegata.tasks import approve_task, reject_task, reopen_task
+
+    write_work_task(
+        make_task(
+            task_id="manual",
+            title="Review the brief carefully",
+            task_type="knowledge",
+            approval="required",
+            body="summarise the research notes with no external actions",
+        )
+    )
+    assert [e.kind for e in notify.scan_approvals(now=at())] == ["approval_waiting"]
+
+    require(approve_task("manual"))
+    assert notify.scan_approvals(now=at(1)) == []
+    assert read_box()["approvals"] == {}
+
+    require(reject_task("manual", "not yet"))
+    reopened, error = reopen_task("manual")
+    assert error is None
+    assert reopened is not None
+    assert reopened.frontmatter.approval == "required"
+    assert reopened.frontmatter.gated is True
+    assert reopened.frontmatter.status == "queued"
+
+    second = notify.scan_approvals(now=at(2))
+    assert [e.kind for e in second] == ["approval_waiting"]
+    assert read_box()["approvals"] == {"manual": notify._stamp(at(2))}
+    assert len(read_box()["events"]) == 2
+
+
 def test_scan_reads_work_dir_by_default(tmp_paths):
     write_work_task(make_task(task_id="gate", approval="required"))
     assert len(notify.scan_approvals(now=at())) == 1

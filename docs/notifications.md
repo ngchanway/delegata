@@ -36,7 +36,7 @@ run.py / daemon.py  ──record──▶  $DELEGATA_HOME/notifications/outbox.j
 
 - A failed attempt alerts once. The same attempt is never queued twice.
 - A setup failure (for example a missing API key) leaves the task queued, so the daemon meets it every cycle. Those alert at most once per 6 hours for the same error.
-- An approval alerts once per episode. If the task is approved and later needs approval again, that is a new episode.
+- An approval alerts once per episode. If the task is approved and later needs approval again, that is a new episode. Rejecting a gated task (policy-inferred or explicit `approval: required`, remembered via sticky `gated`) restores `approval: required`, so Retry/reopen starts a new episode (and a new alert) rather than running under a stale Approve.
 
 ### Retries and the dead list
 
