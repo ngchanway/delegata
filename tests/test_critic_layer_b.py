@@ -3,17 +3,26 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import math
+import time
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from delegata.daemon import apply_pending_critics, auto_done_sweep
 from delegata.eval import (
     CRITIC_UNAVAILABLE,
     CostTracker,
+    CriticSpendCorrupt,
+    EvalVerdict,
+    apply_critic_outcome,
+    claim_for_critic,
     evaluate_with_critic,
     load_daily_critic_spend,
     parse_critic_json,
     record_daily_critic_spend,
+    reserve_daily_critic_spend,
     resolve_critic_spec,
 )
 from delegata.markdown import write_task_file
@@ -26,7 +35,7 @@ from delegata.policy import (
 )
 from delegata.run import RunResult
 from delegata.subagents import spawn_subagent
-from delegata.tasks import find_task_by_id, list_work_tasks
+from delegata.tasks import find_task_by_id, list_work_tasks, reject_task, reopen_task
 from tests.conftest import SAMPLE_AGENT_MD, make_task, require
 
 CRITIC_MD = """\
@@ -250,6 +259,19 @@ def test_parse_critic_rejects_non_numeric_score():
     assert verdict.error_class == CRITIC_UNAVAILABLE
 
 
+def test_parse_critic_rejects_bool_nan_inf_scores():
+    for payload in (
+        '{"pass": true, "scores": {"overall": true}, "failures": [], "feedback": ""}',
+        '{"pass": true, "scores": {"overall": NaN}, "failures": [], "feedback": ""}',
+        '{"pass": true, "scores": {"overall": Infinity}, "failures": [], "feedback": ""}',
+        '{"pass": true, "scores": {"overall": -Infinity}, "failures": [], "feedback": ""}',
+    ):
+        verdict = parse_critic_json(payload)
+        assert verdict.passed is False
+        assert verdict.error_class == CRITIC_UNAVAILABLE
+        assert all(math.isfinite(v) for v in verdict.scores.values())
+
+
 @pytest.mark.asyncio
 async def test_evaluate_with_critic_none_complete_fn_fails_closed(tmp_paths):
     _write_critic_profile(tmp_paths)
@@ -268,24 +290,36 @@ async def test_evaluate_with_critic_none_complete_fn_fails_closed(tmp_paths):
 
 @pytest.mark.asyncio
 async def test_evaluate_with_critic_timeout(tmp_paths):
-    async def slow(**_kwargs):
-        await asyncio.sleep(1.0)
-        raise AssertionError("should have timed out")
+    """Blocking SDK-style work (time.sleep via to_thread) must still time out.
+
+    ``asyncio.wait_for`` alone cannot interrupt a sync SDK call on the event
+    loop; engines offload via ``asyncio.to_thread``. This fake mirrors that.
+    """
+
+    async def blocking_like_sdk(**_kwargs):
+        def hang() -> None:
+            time.sleep(5.0)
+            raise AssertionError("should have timed out")
+
+        return await asyncio.to_thread(hang)
 
     task = make_task()
+    started = time.perf_counter()
     verdict = await evaluate_with_critic(
         task,
         {"status": "completed", "summary": "ok"},
-        complete_fn=slow,
+        complete_fn=blocking_like_sdk,
         model="gemini-3.1-flash-lite",
         engine="gemini",
         timeout_seconds=0.05,
         session_id="t",
         trace=False,
     )
+    elapsed = time.perf_counter() - started
     assert verdict.passed is False
     assert verdict.error_class == CRITIC_UNAVAILABLE
     assert verdict.skipped_reason == "timeout"
+    assert elapsed < 2.0
 
 
 @pytest.mark.asyncio
@@ -428,8 +462,8 @@ async def test_spawn_unreviewed_failing_critic_ends_in_review(tmp_paths, monkeyp
     )
     task = require(find_task_by_id(require(result.get("task_id"))))
     assert task.frontmatter.status == "review"
-    assert task.frontmatter.critic_verdict in ("failed", "unavailable")
-    assert "Critic feedback" in task.body or result.get("error_class")
+    assert task.frontmatter.critic_verdict == "failed"
+    assert "Critic feedback" in task.body
 
 
 @pytest.mark.asyncio
@@ -619,6 +653,8 @@ def test_auto_done_sweep_respects_required_critic(tmp_paths, sample_agent):
 
 @pytest.mark.asyncio
 async def test_daemon_pending_critic_unavailable_stays_review(tmp_paths, sample_agent):
+    from delegata.run import write_run_log
+
     _write_rules(
         tmp_paths,
         "critic:\n  mode: unreviewed\n  max_daily_usd: 1.0\n  timeout_seconds: 60\n",
@@ -634,6 +670,24 @@ async def test_daemon_pending_critic_unavailable_stays_review(tmp_paths, sample_
     )
     write_task_file(
         PATHS.work / f"{task.frontmatter.id}.md", task.frontmatter, task.body
+    )
+    # Non-empty summary so Layer A passes; unavailable comes from missing complete_fn.
+    write_run_log(
+        task,
+        {
+            "status": "completed",
+            "summary": "A useful summary with sources.",
+            "error": None,
+            "runId": "daemon-crit-run",
+            "agentId": "daemon",
+            "engine": "gemini",
+            "files_changed": [],
+            "tokens_input": 1,
+            "tokens_output": 1,
+            "tokens_total": 2,
+            "cost_usd": 0.0,
+            "model": "m",
+        },
     )
 
     # No complete_fn available (resolve will fail without a usable engine).
@@ -675,3 +729,309 @@ async def test_confidential_critic_feedback_redacted(tmp_paths, monkeypatch):
     assert critic_spans
     assert "hunter2" not in critic_spans[0].detail
     assert "redacted" in critic_spans[0].detail
+
+
+# --- review follow-ups: stale writes, spend ledger, daemon isolation ---
+
+
+def test_corrupt_spend_ledger_fails_closed(tmp_paths, isolated_home):
+    spend_path = PATHS.home / "critic-daily-spend.json"
+    spend_path.write_text("{not-json", encoding="utf-8")
+    with pytest.raises(CriticSpendCorrupt):
+        load_daily_critic_spend()
+
+
+@pytest.mark.asyncio
+async def test_corrupt_spend_ledger_evaluate_fails_closed(tmp_paths, isolated_home):
+    spend_path = PATHS.home / "critic-daily-spend.json"
+    spend_path.write_text("{not-json", encoding="utf-8")
+    _write_rules(
+        tmp_paths,
+        "critic:\n  mode: always\n  max_daily_usd: 1.0\n  timeout_seconds: 60\n",
+    )
+
+    async def should_not_run(**_kwargs):
+        raise AssertionError("must not call critic when ledger is corrupt")
+
+    verdict = await evaluate_with_critic(
+        make_task(),
+        {"status": "completed", "summary": "ok"},
+        complete_fn=should_not_run,
+        model="gemini-3.1-flash-lite",
+        engine="gemini",
+        enforce_daily_cap=True,
+        session_id="t",
+        trace=False,
+    )
+    assert verdict.passed is False
+    assert verdict.error_class == CRITIC_UNAVAILABLE
+    assert verdict.skipped_reason == "daily_cap"
+
+
+def test_spend_ledger_atomic_locked_update(tmp_paths, isolated_home):
+    total = record_daily_critic_spend(0.01)
+    assert total == pytest.approx(0.01)
+    path = PATHS.home / "critic-daily-spend.json"
+    assert path.exists()
+    assert path.stat().st_mode & 0o777 == 0o600
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert isinstance(data, dict)
+    reserved = reserve_daily_critic_spend(0.02, max_daily_usd=1.0)
+    assert reserved == pytest.approx(0.03)
+    # Concurrent-looking second reserve under the same flock path still serializes.
+    reserved2 = reserve_daily_critic_spend(0.01, max_daily_usd=1.0)
+    assert reserved2 == pytest.approx(0.04)
+
+
+def test_reject_and_reopen_clear_critic_verdict(tmp_paths):
+    task = make_task(
+        task_id="task-clear-verdict",
+        status="review",
+        critic_verdict="passed",
+        approval="auto",
+    )
+    write_task_file(
+        PATHS.work / f"{task.frontmatter.id}.md", task.frontmatter, task.body
+    )
+    rejected = require(reject_task("task-clear-verdict", "nope"))
+    assert rejected.frontmatter.status == "blocked"
+    assert rejected.frontmatter.critic_verdict is None
+
+    reopened, err = reopen_task("task-clear-verdict")
+    assert err is None
+    assert require(reopened).frontmatter.status == "queued"
+    assert require(reopened).frontmatter.critic_verdict is None
+
+
+def test_apply_critic_preserves_human_reject(tmp_paths):
+    """A human Reject during an in-flight critic must never be overwritten with done."""
+    task = make_task(
+        task_id="task-reject-race",
+        status="review",
+        approval="auto",
+        critic_verdict="grading",
+        title="Fix typo in doc",
+        body="quick",
+    )
+    write_task_file(
+        PATHS.work / f"{task.frontmatter.id}.md", task.frontmatter, task.body
+    )
+
+    rejected = require(reject_task("task-reject-race", "human said no"))
+    assert rejected.frontmatter.status == "blocked"
+
+    pass_verdict = EvalVerdict(
+        passed=True,
+        scores={"overall": 1.0},
+        feedback="looks good",
+        layer="critic",
+    )
+    apply_critic_outcome(rejected, pass_verdict)
+    refreshed = require(find_task_by_id("task-reject-race"))
+    assert refreshed.frontmatter.status == "blocked"
+    assert refreshed.frontmatter.critic_verdict is None
+    assert "Rejected" in refreshed.body
+    assert "human said no" in refreshed.body
+
+
+@pytest.mark.asyncio
+async def test_human_reject_during_in_flight_critic(tmp_paths):
+    """Simulate Reject mid-call: claim, reject, then late apply must no-op."""
+    task = make_task(
+        task_id="task-inflight",
+        status="review",
+        approval="auto",
+        critic_verdict="pending",
+        title="Fix typo in readme",
+        body="quick",
+    )
+    write_task_file(
+        PATHS.work / f"{task.frontmatter.id}.md", task.frontmatter, task.body
+    )
+
+    claimed = require(claim_for_critic("task-inflight"))
+    assert claimed.frontmatter.critic_verdict == "grading"
+
+    gate = asyncio.Event()
+
+    async def slow_pass(**_kwargs):
+        from delegata.engines.tool_loop import AssistantTurn
+
+        await gate.wait()
+        return AssistantTurn(
+            text='{"pass": true, "scores": {"overall": 1.0}, '
+            '"failures": [], "feedback": "ok"}'
+        )
+
+    async def run_critic():
+        return await evaluate_with_critic(
+            claimed,
+            {"status": "completed", "summary": "A useful summary with sources."},
+            complete_fn=slow_pass,
+            model="gemini-3.1-flash-lite",
+            engine="gemini",
+            session_id="inflight",
+            trace=False,
+        )
+
+    critic_task = asyncio.create_task(run_critic())
+    await asyncio.sleep(0.01)
+    reject_task("task-inflight", "stop")
+    gate.set()
+    verdict = await critic_task
+    assert verdict.passed is True
+    apply_critic_outcome(claimed, verdict)
+    refreshed = require(find_task_by_id("task-inflight"))
+    assert refreshed.frontmatter.status == "blocked"
+    assert refreshed.frontmatter.critic_verdict is None
+
+
+@pytest.mark.asyncio
+async def test_daemon_empty_summary_caught_by_layer_a(tmp_paths, sample_agent):
+    _write_rules(
+        tmp_paths,
+        "critic:\n  mode: unreviewed\n  max_daily_usd: 1.0\n  timeout_seconds: 60\n",
+    )
+    task = make_task(
+        task_id="task-empty-sum",
+        status="review",
+        approval="auto",
+        title="Fix typo in doc",
+        body="quick",
+        critic_verdict="pending",
+        acceptance=["Has summary"],
+    )
+    write_task_file(
+        PATHS.work / f"{task.frontmatter.id}.md", task.frontmatter, task.body
+    )
+
+    async def should_not_run(**_kwargs):
+        raise AssertionError("Layer B must not run after Layer A empty-summary fail")
+
+    with patch(
+        "delegata.daemon.make_critic_complete_fn",
+        return_value=should_not_run,
+    ):
+        applied = await apply_pending_critics(["task-empty-sum"])
+    assert applied == 1
+    refreshed = require(find_task_by_id("task-empty-sum"))
+    assert refreshed.frontmatter.status == "review"
+    # Layer A failure is persisted (not left as grading / not promoted).
+    assert refreshed.frontmatter.critic_verdict in ("failed", "unavailable")
+    assert auto_done_sweep() == 0
+
+
+@pytest.mark.asyncio
+async def test_daemon_per_task_exception_isolation(tmp_paths, sample_agent):
+    _write_rules(
+        tmp_paths,
+        "critic:\n  mode: unreviewed\n  max_daily_usd: 1.0\n  timeout_seconds: 60\n",
+    )
+    for task_id in ("task-iso-a", "task-iso-b"):
+        task = make_task(
+            task_id=task_id,
+            status="review",
+            approval="auto",
+            title="Fix typo in doc",
+            body="quick",
+            critic_verdict="pending",
+            acceptance=["Has summary"],
+        )
+        write_task_file(
+            PATHS.work / f"{task.frontmatter.id}.md", task.frontmatter, task.body
+        )
+
+    async def boom(**_kwargs):
+        raise OSError("ledger unavailable")
+
+    with (
+        patch("delegata.daemon.make_critic_complete_fn", return_value=boom),
+        patch(
+            "delegata.daemon.evaluate_run",
+            side_effect=OSError("corrupt frontmatter"),
+        ),
+    ):
+        applied = await apply_pending_critics(["task-iso-a", "task-iso-b"])
+    assert applied == 2
+    for task_id in ("task-iso-a", "task-iso-b"):
+        refreshed = require(find_task_by_id(task_id))
+        assert refreshed.frontmatter.status == "review"
+        assert refreshed.frontmatter.critic_verdict == "unavailable"
+
+
+@pytest.mark.asyncio
+async def test_run_defers_integrations_while_critic_pending(tmp_paths, sample_agent):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from delegata import run as run_mod
+
+    _write_rules(
+        tmp_paths,
+        "critic:\n  mode: unreviewed\n  max_daily_usd: 1.0\n  timeout_seconds: 60\n",
+    )
+    (tmp_paths / "policies" / "integrations.yaml").write_text(
+        "slack-draft:\n  enabled: true\n", encoding="utf-8"
+    )
+    task = make_task(
+        task_id="task-defer-int",
+        integrations=["slack-draft"],
+        approval="auto",
+        title="Fix typo in doc",
+        body="quick",
+    )
+    write_task_file(
+        PATHS.work / f"{task.frontmatter.id}.md", task.frontmatter, task.body
+    )
+
+    engine = MagicMock()
+    engine.run = AsyncMock(
+        return_value={
+            "status": "completed",
+            "summary": "done",
+            "error": None,
+            "runId": "r",
+            "tokens_input": 1,
+            "tokens_output": 1,
+            "tokens_total": 2,
+            "cost_usd": 0.0,
+            "model": "m",
+        }
+    )
+    called: list[str] = []
+
+    def track_dispatch(task_file, summary):
+        called.append(summary)
+        return []
+
+    with (
+        patch.object(run_mod, "get_engine", return_value=engine),
+        patch(
+            "delegata.integrations.dispatch_integrations", side_effect=track_dispatch
+        ),
+    ):
+        result = await run_mod.run_task("task-defer-int")
+    assert result.status == "completed"
+    assert called == []
+    refreshed = require(find_task_by_id("task-defer-int"))
+    assert refreshed.frontmatter.status == "review"
+    assert refreshed.frontmatter.critic_verdict == "pending"
+
+
+@pytest.mark.asyncio
+async def test_claim_prevents_double_grade(tmp_paths):
+    task = make_task(
+        task_id="task-double",
+        status="review",
+        approval="auto",
+        critic_verdict="pending",
+        title="Fix typo",
+        body="quick",
+    )
+    write_task_file(
+        PATHS.work / f"{task.frontmatter.id}.md", task.frontmatter, task.body
+    )
+    first = claim_for_critic("task-double")
+    second = claim_for_critic("task-double")
+    assert first is not None
+    assert first.frontmatter.critic_verdict == "grading"
+    assert second is None

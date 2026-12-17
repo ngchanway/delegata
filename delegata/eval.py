@@ -8,6 +8,7 @@ import math
 import os
 import time
 from collections.abc import Awaitable, Callable
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -24,7 +25,15 @@ from .types import CriticVerdict, TaskFile
 CRITIC_TOOLS = frozenset()  # critic has no tools — text in, JSON out
 CRITIC_UNAVAILABLE = "critic_unavailable"
 CRITIC_SPEND_FILENAME = "critic-daily-spend.json"
+CRITIC_SPEND_LOCK_FILENAME = "critic-daily-spend.lock"
 _CRITIC_SPEND_MODE = 0o600
+# Conservative pre-call reserve so parallel spawns cannot all clear the cap check.
+CRITIC_SPEND_RESERVE_USD = 0.02
+
+
+class CriticSpendCorrupt(Exception):
+    """Daily spend ledger is unreadable or malformed — fail closed."""
+
 
 # Golden-case suites. Regression cases must stay green and gate CI. Capability
 # cases are tracked (reported) but never gate.
@@ -197,28 +206,146 @@ def _critic_spend_path() -> Path:
     return PATHS.home / CRITIC_SPEND_FILENAME
 
 
+def _critic_spend_lock_path() -> Path:
+    PATHS.home.mkdir(parents=True, exist_ok=True)
+    return PATHS.home / CRITIC_SPEND_LOCK_FILENAME
+
+
 def _utc_day() -> str:
     return datetime.now(tz=UTC).date().isoformat()
 
 
-def load_daily_critic_spend(*, day: str | None = None) -> float:
-    """Persisted production critic spend for the UTC day (owner-only file)."""
+def _chmod_owner_only(path: Path) -> None:
+    try:
+        os.chmod(path, _CRITIC_SPEND_MODE)
+    except OSError:
+        pass
+
+
+@contextmanager
+def _critic_spend_flock():
+    """Exclusive flock around the daily spend ledger."""
+    import fcntl
+
+    lock_path = _critic_spend_lock_path()
+    lock_path.touch(exist_ok=True)
+    _chmod_owner_only(lock_path)
+    with lock_path.open("a+", encoding="utf-8") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+def _read_spend_ledger() -> dict[str, Any]:
+    """Load the spend ledger. Missing file → {}. Corrupt → CriticSpendCorrupt."""
     path = _critic_spend_path()
     if not path.exists():
-        return 0.0
+        return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return 0.0
+        raw_text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise CriticSpendCorrupt(f"cannot read critic spend ledger: {exc}") from exc
+    try:
+        data = json.loads(raw_text)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise CriticSpendCorrupt(f"corrupt critic spend ledger: {exc}") from exc
     if not isinstance(data, dict):
-        return 0.0
-    key = day or _utc_day()
+        raise CriticSpendCorrupt("critic spend ledger must be a JSON object")
+    return data
+
+
+def _day_spend_from_ledger(data: dict[str, Any], key: str) -> float:
     raw = data.get(key, 0.0)
     if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-        return 0.0
+        raise CriticSpendCorrupt(
+            f"critic spend for {key!r} must be a finite non-negative number"
+        )
     if not math.isfinite(raw) or raw < 0:
-        return 0.0
+        raise CriticSpendCorrupt(
+            f"critic spend for {key!r} must be a finite non-negative number"
+        )
     return float(raw)
+
+
+def _atomic_write_spend_ledger(data: dict[str, Any]) -> None:
+    path = _critic_spend_path()
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    payload = json.dumps(data, indent=2, sort_keys=True) + "\n"
+    tmp.write_text(payload, encoding="utf-8")
+    _chmod_owner_only(tmp)
+    os.replace(tmp, path)
+    _chmod_owner_only(path)
+
+
+def load_daily_critic_spend(*, day: str | None = None) -> float:
+    """Persisted production critic spend for the UTC day (owner-only file).
+
+    Raises ``CriticSpendCorrupt`` when the ledger is unreadable or malformed so
+    callers can fail closed (``critic_unavailable``) rather than treating spend
+    as $0.
+    """
+    with _critic_spend_flock():
+        data = _read_spend_ledger()
+        return _day_spend_from_ledger(data, day or _utc_day())
+
+
+def reserve_daily_critic_spend(
+    amount: float = CRITIC_SPEND_RESERVE_USD,
+    *,
+    max_daily_usd: float,
+    day: str | None = None,
+) -> float:
+    """Reserve ``amount`` against the daily cap under flock. Returns new total.
+
+    Raises ``BudgetExceeded`` when the cap is already reached / would be
+    exceeded by the reserve. Raises ``CriticSpendCorrupt`` on a bad ledger.
+    """
+    if (
+        isinstance(amount, bool)
+        or not isinstance(amount, (int, float))
+        or not math.isfinite(amount)
+        or amount < 0
+    ):
+        raise ValueError("critic spend amount must be a finite non-negative number")
+    key = day or _utc_day()
+    with _critic_spend_flock():
+        data = _read_spend_ledger()
+        spent = _day_spend_from_ledger(data, key)
+        if spent >= max_daily_usd:
+            raise BudgetExceeded(
+                f"cost cap reached (${spent:.6f} >= ${max_daily_usd:.2f})"
+            )
+        total = round(spent + float(amount), 6)
+        data[key] = total
+        _atomic_write_spend_ledger(data)
+        return total
+
+
+def settle_daily_critic_spend(
+    reserved: float,
+    actual: float,
+    *,
+    day: str | None = None,
+) -> float:
+    """Replace a prior reserve with the actual call cost. Returns new total."""
+    if any(
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value < 0
+        for value in (reserved, actual)
+    ):
+        raise ValueError("critic spend amounts must be finite non-negative numbers")
+    key = day or _utc_day()
+    with _critic_spend_flock():
+        data = _read_spend_ledger()
+        spent = _day_spend_from_ledger(data, key)
+        total = round(max(0.0, spent - float(reserved) + float(actual)), 6)
+        data[key] = total
+        _atomic_write_spend_ledger(data)
+        return total
 
 
 def record_daily_critic_spend(amount: float, *, day: str | None = None) -> float:
@@ -230,26 +357,14 @@ def record_daily_critic_spend(amount: float, *, day: str | None = None) -> float
         or amount < 0
     ):
         raise ValueError("critic spend amount must be a finite non-negative number")
-    path = _critic_spend_path()
     key = day or _utc_day()
-    payload: dict[str, Any] = {}
-    if path.exists():
-        try:
-            loaded = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                payload = loaded
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-            payload = {}
-    total = round(load_daily_critic_spend(day=key) + float(amount), 6)
-    payload[key] = total
-    path.write_text(
-        json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
-    try:
-        os.chmod(path, _CRITIC_SPEND_MODE)
-    except OSError:
-        pass
-    return total
+    with _critic_spend_flock():
+        data = _read_spend_ledger()
+        spent = _day_spend_from_ledger(data, key)
+        total = round(spent + float(amount), 6)
+        data[key] = total
+        _atomic_write_spend_ledger(data)
+        return total
 
 
 def make_critic_complete_fn(
@@ -434,13 +549,24 @@ def parse_critic_json(text: str) -> EvalVerdict:
         )
     scores: dict[str, float] = {}
     for key, value in raw_scores.items():
+        if isinstance(value, bool):
+            return _unavailable_verdict(
+                feedback="Critic JSON scores must be numeric",
+                failures=["Critic JSON scores must be numeric"],
+            )
         try:
-            scores[str(key)] = float(value)
+            number = float(value)
         except (TypeError, ValueError, AttributeError):
             return _unavailable_verdict(
                 feedback="Critic JSON scores must be numeric",
                 failures=["Critic JSON scores must be numeric"],
             )
+        if not math.isfinite(number):
+            return _unavailable_verdict(
+                feedback="Critic JSON scores must be finite",
+                failures=["Critic JSON scores must be finite"],
+            )
+        scores[str(key)] = number
     raw_failures = data.get("failures") or []
     if not isinstance(raw_failures, list):
         return _unavailable_verdict(
@@ -583,14 +709,32 @@ async def evaluate_with_critic(
         else policy.timeout_seconds
     )
 
+    reserved = 0.0
     if enforce_daily_cap:
-        spent = load_daily_critic_spend()
-        if spent >= policy.max_daily_usd:
+        try:
+            reserve_daily_critic_spend(
+                CRITIC_SPEND_RESERVE_USD, max_daily_usd=policy.max_daily_usd
+            )
+            reserved = CRITIC_SPEND_RESERVE_USD
+        except BudgetExceeded as exc:
             verdict = _unavailable_verdict(
-                feedback=(
-                    f"critic daily USD cap reached "
-                    f"(${spent:.6f} >= ${policy.max_daily_usd:.2f})"
-                ),
+                feedback=str(exc),
+                model=model,
+                engine=engine,
+                skipped_reason="daily_cap",
+            )
+            if trace:
+                _record_critic_span(
+                    task=task,
+                    session_id=session_id,
+                    verdict=verdict,
+                    critic_mode=mode,
+                    attempt=attempt,
+                )
+            return verdict
+        except CriticSpendCorrupt as exc:
+            verdict = _unavailable_verdict(
+                feedback=str(exc),
                 model=model,
                 engine=engine,
                 skipped_reason="daily_cap",
@@ -609,6 +753,11 @@ async def evaluate_with_critic(
         try:
             cost_tracker.ensure_can_start()
         except BudgetExceeded as exc:
+            if reserved:
+                try:
+                    settle_daily_critic_spend(reserved, 0.0)
+                except CriticSpendCorrupt:
+                    pass
             verdict = _unavailable_verdict(
                 feedback=str(exc),
                 model=model,
@@ -641,10 +790,16 @@ async def evaluate_with_critic(
                 tools=[],
                 temperature=0,
                 response_json=True,
+                request_timeout=timeout,
             ),
             timeout=timeout,
         )
     except TimeoutError:
+        if reserved:
+            try:
+                settle_daily_critic_spend(reserved, 0.0)
+            except CriticSpendCorrupt:
+                pass
         verdict = _unavailable_verdict(
             feedback=f"critic timed out after {timeout:g}s",
             model=model,
@@ -662,6 +817,11 @@ async def evaluate_with_critic(
             )
         return verdict
     except Exception as exc:  # noqa: BLE001 — fail closed to human review
+        if reserved:
+            try:
+                settle_daily_critic_spend(reserved, 0.0)
+            except CriticSpendCorrupt:
+                pass
         verdict = _unavailable_verdict(
             feedback=f"critic error: {exc}",
             model=model,
@@ -689,8 +849,26 @@ async def evaluate_with_critic(
         )
     else:
         cost_usd = calculate_cost(model, tokens_input, tokens_output, engine=engine)
-    if enforce_daily_cap and cost_usd > 0:
-        record_daily_critic_spend(cost_usd)
+    if enforce_daily_cap:
+        try:
+            settle_daily_critic_spend(reserved, cost_usd)
+        except CriticSpendCorrupt as exc:
+            verdict = _unavailable_verdict(
+                feedback=str(exc),
+                model=model,
+                engine=engine,
+                skipped_reason="daily_cap",
+                latency_ms=latency_ms,
+            )
+            if trace:
+                _record_critic_span(
+                    task=task,
+                    session_id=session_id,
+                    verdict=verdict,
+                    critic_mode=mode,
+                    attempt=attempt,
+                )
+            return verdict
     verdict.tokens_input = tokens_input
     verdict.tokens_output = tokens_output
     verdict.cost_usd = cost_usd
@@ -719,6 +897,7 @@ async def evaluate_run(
     skip_critic: bool = False,
     attempt: int = 1,
     enforce_daily_cap: bool = False,
+    already_claimed: bool = False,
 ) -> EvalVerdict:
     det = evaluate_deterministic(task, result)
     append_span(
@@ -736,6 +915,24 @@ async def evaluate_run(
         if skip_critic:
             det.skipped_reason = det.skipped_reason or "skip_critic"
         return det
+    # Coordinate with the daemon: only one worker may grade Layer B. Claim
+    # pending → grading under the task lock. Callers that already claimed
+    # (daemon) pass ``already_claimed=True``. Tests / offline paths that never
+    # set critic_verdict skip the claim and proceed.
+    if not already_claimed and task.frontmatter.status == "review":
+        if task.frontmatter.critic_verdict == "grading":
+            return _unavailable_verdict(
+                feedback="critic grading already in progress",
+                skipped_reason="already_grading",
+            )
+        if task.frontmatter.critic_verdict == "pending":
+            claimed = claim_for_critic(task.frontmatter.id)
+            if claimed is None:
+                return _unavailable_verdict(
+                    feedback="critic grading already in progress",
+                    skipped_reason="already_grading",
+                )
+            task = claimed
     # Only call critic when Layer A passed
     return await evaluate_with_critic(
         task,
@@ -756,6 +953,33 @@ def critic_verdict_from_eval(verdict: EvalVerdict) -> CriticVerdict:
     return "failed"
 
 
+def claim_for_critic(task_id: str) -> TaskFile | None:
+    """Atomically claim a pending critic task (pending → grading).
+
+    Returns the claimed task, or ``None`` when another worker holds the lock or
+    the task is no longer ``review`` + ``pending``.
+    """
+    from .locks import task_lock
+    from .markdown import read_task_file, write_task_file
+    from .tasks import find_task_by_id
+
+    with task_lock(task_id) as acquired:
+        if not acquired:
+            return None
+        task = find_task_by_id(task_id)
+        if task is None:
+            return None
+        # Re-read from disk so we do not trust a stale in-memory copy.
+        current = read_task_file(task.path)
+        if current.frontmatter.status != "review":
+            return None
+        if current.frontmatter.critic_verdict != "pending":
+            return None
+        current.frontmatter.critic_verdict = "grading"
+        write_task_file(current.path, current.frontmatter, current.body)
+        return current
+
+
 def apply_critic_outcome(
     task: TaskFile,
     verdict: EvalVerdict,
@@ -764,30 +988,79 @@ def apply_critic_outcome(
 ) -> TaskFile:
     """Persist critic_verdict and promote to done when Layer B passes.
 
-    When Layer B is required, successful worker runs land in ``review`` with
-    ``critic_verdict: pending``. A passing critic may promote to ``done`` when
-    ``status_after_success`` would have done so. Failures stay in ``review``.
+    Acquires the per-task lock, re-reads the file from disk, and applies the
+    outcome only when the on-disk task is still ``review`` with
+    ``critic_verdict`` in ``pending``/``grading``. A human Reject/reopen or
+    another worker's write is never overwritten. When Layer B passes and the
+    task lists integrations, they are dispatched here (deferred from ``run_task``
+    while the critic was pending).
     """
-    from .markdown import write_task_file
+    from .locks import task_lock
+    from .markdown import read_task_file, write_task_file
     from .policy import status_after_success
 
-    task.frontmatter.critic_verdict = critic_verdict_from_eval(verdict)
-    if (
-        promote_on_pass
-        and verdict.passed
-        and status_after_success(task.frontmatter.approval, task.frontmatter.type)
-        == "done"
-    ):
-        task.frontmatter.status = "done"
-        task.frontmatter.last_error = None
-    elif not verdict.passed:
-        # Never finalize as done when the critic failed or was unavailable.
-        if task.frontmatter.status == "done":
-            task.frontmatter.status = "review"
-        if verdict.error_class == CRITIC_UNAVAILABLE:
-            task.frontmatter.last_error = verdict.feedback[:500] or CRITIC_UNAVAILABLE
-    write_task_file(task.path, task.frontmatter, task.body)
-    return task
+    with task_lock(task.frontmatter.id) as acquired:
+        if not acquired:
+            return task
+        try:
+            current = read_task_file(task.path)
+        except (OSError, FileNotFoundError):
+            return task
+        if current.frontmatter.status != "review":
+            return current
+        if current.frontmatter.critic_verdict not in ("pending", "grading"):
+            return current
+
+        current.frontmatter.critic_verdict = critic_verdict_from_eval(verdict)
+        if (
+            promote_on_pass
+            and verdict.passed
+            and status_after_success(
+                current.frontmatter.approval, current.frontmatter.type
+            )
+            == "done"
+        ):
+            current.frontmatter.status = "done"
+            current.frontmatter.last_error = None
+        elif not verdict.passed:
+            current.frontmatter.status = "review"
+            if verdict.error_class == CRITIC_UNAVAILABLE:
+                current.frontmatter.last_error = (
+                    verdict.feedback[:500] or CRITIC_UNAVAILABLE
+                )
+
+        if verdict.passed and current.frontmatter.integrations:
+            from .integrations import dispatch_integrations
+            from .runlogs import latest_run_log, summary_from_run_log
+
+            summary = ""
+            log = latest_run_log(current.frontmatter.id)
+            if log is not None:
+                summary = summary_from_run_log(log.path) or ""
+            try:
+                records = dispatch_integrations(current, summary)
+            except Exception as exc:  # noqa: BLE001 — leave in review on adapter blow-up
+                current.frontmatter.status = "blocked"
+                current.frontmatter.last_error = f"Integration failed: {exc}"
+                current.frontmatter.critic_verdict = "unavailable"
+                write_task_file(current.path, current.frontmatter, current.body)
+                return current
+            if log is not None and log.path.exists():
+                with open(log.path, "a", encoding="utf-8") as handle:
+                    handle.write("\n## Integrations\n\n")
+                    for record in records:
+                        handle.write(
+                            f"- {record.adapter}: {record.status} — {record.detail}\n"
+                        )
+            errors = [r for r in records if r.status == "error"]
+            if errors:
+                current.frontmatter.status = "blocked"
+                current.frontmatter.last_error = (
+                    f"Integration '{errors[0].adapter}' failed: {errors[0].detail}"
+                )
+
+        write_task_file(current.path, current.frontmatter, current.body)
+        return current
 
 
 def _validate_case(case: Any, source: str) -> dict[str, Any]:

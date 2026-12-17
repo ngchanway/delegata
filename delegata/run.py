@@ -429,9 +429,11 @@ async def _execute_run(ctx: RunContext) -> RunResult:
         task, result, runtime=ctx.profile.runtime, duration_ms=duration_ms
     )
 
-    # Approval-gated integration adapters (audit trail goes to the run log)
+    # Approval-gated integration adapters (audit trail goes to the run log).
+    # When Layer B is pending, defer dispatch until the critic passes
+    # (see apply_critic_outcome); never draft before the critic approves.
     integration_error = None
-    if task.frontmatter.integrations:
+    if task.frontmatter.integrations and task.frontmatter.critic_verdict != "pending":
         from .integrations import dispatch_integrations
 
         records = dispatch_integrations(task, result.get("summary", ""))

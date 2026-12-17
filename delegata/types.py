@@ -7,7 +7,9 @@ Approval = Literal["required", "auto"]
 Priority = Literal["low", "normal", "high"]
 # Layer B critic outcome recorded on the task after a successful worker run.
 # Absent/None means critic was not required (or the task predates the field).
-CriticVerdict = Literal["pending", "passed", "failed", "unavailable"]
+# pending: awaiting Layer B; grading: claimed by a worker/daemon for an in-flight
+# critic call (prevents double-grading); passed/failed/unavailable: terminal.
+CriticVerdict = Literal["pending", "grading", "passed", "failed", "unavailable"]
 # advisory: text-in/text-out LLM call (default); local: tool-capable agent
 # executing in task.repo; cloud: remote agent with repo context
 RuntimeKind = Literal["advisory", "local", "cloud"]

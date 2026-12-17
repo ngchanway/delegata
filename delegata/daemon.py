@@ -17,7 +17,10 @@ from .agents import load_agent_profile
 from .deps import build_task_index, dependencies_satisfied
 from .engines.index import assess_task_complexity
 from .eval import (
+    CRITIC_UNAVAILABLE,
+    EvalVerdict,
     apply_critic_outcome,
+    claim_for_critic,
     evaluate_run,
     make_critic_complete_fn,
     resolve_critic_spec,
@@ -98,12 +101,12 @@ def count_failures(
 
 
 def pid_file_path():
-    return PATHS.work / PID_FILE_NAME
+    return PATHS.ensure("logs") / PID_FILE_NAME
 
 
 def parse_interval(text: str) -> float:
-    """Parse '30s', '5m', '1h', or a plain number of seconds."""
-    match = re.fullmatch(r"(\d+(?:\.\d+)?)([smh]?)", text.strip())
+    """Parse an interval like ``30s``, ``5m``, ``1h`` into seconds."""
+    match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([smh]?)\s*", text, re.IGNORECASE)
     if not match:
         raise ValueError(f"Invalid interval: {text!r} (use e.g. 30s, 5m, 1h)")
     value = float(match.group(1))
@@ -136,11 +139,30 @@ def _task_runtime(task: TaskFile) -> str | None:
         return None
 
 
+def _mark_critic_unavailable(task: TaskFile, reason: str) -> None:
+    """Best-effort: leave the task in review with critic_unavailable."""
+    verdict = EvalVerdict(
+        passed=False,
+        feedback=reason[:500],
+        failures=[reason[:500]],
+        error_class=CRITIC_UNAVAILABLE,
+        layer="critic",
+        skipped_reason="daemon_error",
+    )
+    try:
+        apply_critic_outcome(task, verdict)
+    except Exception as exc:  # noqa: BLE001 — never crash the daemon loop
+        print(
+            f"[daemon] critic mark-unavailable failed for {task.frontmatter.id}: {exc}"
+        )
+
+
 async def apply_pending_critics(task_ids: list[str] | None = None) -> int:
     """Run Layer B for review tasks still waiting on a critic verdict.
 
     Returns the number of tasks whose critic outcome was applied. Failures and
     ``critic_unavailable`` leave the task in ``review`` (never auto-done).
+    Skips tasks already claimed (``grading``) or locked by a live spawn.
     """
     targets = []
     wanted = set(task_ids) if task_ids is not None else None
@@ -170,37 +192,53 @@ async def apply_pending_critics(task_ids: list[str] | None = None) -> int:
 
     applied = 0
     for task in targets:
-        log = latest_run_log(task.frontmatter.id)
-        summary = ""
-        files_changed: list[str] = []
-        if log and log.path.exists():
-            import frontmatter
+        claimed = None
+        try:
+            claimed = claim_for_critic(task.frontmatter.id)
+            if claimed is None:
+                # Spawn is grading this task, or it is no longer pending.
+                continue
 
-            from .markdown import _as_list
-            from .subagents import _summary_from_log
+            log = latest_run_log(claimed.frontmatter.id)
+            summary = ""
+            files_changed: list[str] = []
+            if log and log.path.exists():
+                import frontmatter
 
-            meta = frontmatter.load(log.path).metadata
-            files_changed = _as_list(meta.get("files_changed"))
-            summary = _summary_from_log(log.path) or str(meta.get("summary") or "")
-        refreshed = find_task_by_id(task.frontmatter.id) or task
-        verdict = await evaluate_run(
-            refreshed,
-            {
-                "status": "completed",
-                "summary": summary or "Worker completed.",
-                "files_changed": files_changed,
-            },
-            complete_fn=complete_fn,
-            session_id=f"daemon-critic-{refreshed.frontmatter.id}",
-            skip_critic=False,
-            enforce_daily_cap=True,
-        )
-        apply_critic_outcome(refreshed, verdict)
-        applied += 1
-        print(
-            f"[daemon] critic → {refreshed.frontmatter.id} "
-            f"({'pass' if verdict.passed else verdict.error_class or 'fail'})"
-        )
+                from .markdown import _as_list
+                from .runlogs import summary_from_run_log
+
+                meta = frontmatter.load(log.path).metadata
+                files_changed = _as_list(meta.get("files_changed"))
+                summary = summary_from_run_log(log.path) or str(
+                    meta.get("summary") or ""
+                )
+
+            # Pass the real (possibly empty) summary so Layer A can fail closed.
+            verdict = await evaluate_run(
+                claimed,
+                {
+                    "status": "completed",
+                    "summary": summary,
+                    "files_changed": files_changed,
+                },
+                complete_fn=complete_fn,
+                session_id=f"daemon-critic-{claimed.frontmatter.id}",
+                skip_critic=False,
+                enforce_daily_cap=True,
+                already_claimed=True,
+            )
+            apply_critic_outcome(claimed, verdict)
+            applied += 1
+            print(
+                f"[daemon] critic → {claimed.frontmatter.id} "
+                f"({'pass' if verdict.passed else verdict.error_class or 'fail'})"
+            )
+        except Exception as exc:  # noqa: BLE001 — isolate per-task failures
+            print(f"[daemon] critic error for {task.frontmatter.id}: {exc}")
+            target = claimed or find_task_by_id(task.frontmatter.id) or task
+            _mark_critic_unavailable(target, f"daemon critic error: {exc}")
+            applied += 1
     return applied
 
 
@@ -208,7 +246,7 @@ def auto_done_sweep() -> int:
     """Transition qualifying review tasks to done per auto_done policy rules.
 
     Never auto-completes a task that still requires a Layer B critic pass, or
-    whose critic failed / was unavailable.
+    whose critic failed / was unavailable / is still grading.
     """
     completed = 0
     for task in list_work_tasks():

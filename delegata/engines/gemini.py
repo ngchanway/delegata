@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import logging
 from typing import Any
@@ -71,23 +72,28 @@ class GeminiEngine(BaseRetryEngine):
 
         return output, input_tokens, output_tokens
 
-    async def complete(
+    def _complete_sync(
         self,
         *,
+        api_key: str | None,
         model: str,
         system: str,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
-        max_tokens: int = 8192,
-        temperature: float | None = None,
-        response_json: bool = False,
+        max_tokens: int,
+        temperature: float | None,
+        response_json: bool,
+        request_timeout: float | None,
     ):
-        """One tool-calling turn for the clone lead agent (Gemini function calling)."""
         from .tool_loop import AssistantTurn, ToolCall, anthropic_tools_to_gemini
 
-        api_key = self.resolve_api_key()
-        resolved = self._resolve_model(model)
-        client = genai.Client(api_key=api_key)
+        http_kwargs: dict[str, Any] = {}
+        if request_timeout is not None:
+            # google-genai HttpOptions.timeout is milliseconds.
+            http_kwargs["http_options"] = types.HttpOptions(
+                timeout=int(max(request_timeout, 0.001) * 1000)
+            )
+        client = genai.Client(api_key=api_key, **http_kwargs)
 
         contents = _gemini_contents_from_messages(messages)
         config_kwargs: dict[str, Any] = {
@@ -108,7 +114,7 @@ class GeminiEngine(BaseRetryEngine):
             ]
 
         response = client.models.generate_content(
-            model=resolved,
+            model=model,
             contents=contents,
             config=types.GenerateContentConfig(**config_kwargs),
         )
@@ -170,6 +176,38 @@ class GeminiEngine(BaseRetryEngine):
             tokens_output=output_tokens,
             stop_reason=stop,
             raw_content=raw_content,
+        )
+
+    async def complete(
+        self,
+        *,
+        model: str,
+        system: str,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        max_tokens: int = 8192,
+        temperature: float | None = None,
+        response_json: bool = False,
+        request_timeout: float | None = None,
+    ):
+        """One tool-calling turn for the clone lead agent (Gemini function calling).
+
+        Blocking SDK I/O runs in a worker thread so ``asyncio.wait_for`` can
+        enforce critic timeouts. ``request_timeout`` sets the HTTP timeout.
+        """
+        api_key = self.resolve_api_key()
+        resolved = self._resolve_model(model)
+        return await asyncio.to_thread(
+            self._complete_sync,
+            api_key=api_key,
+            model=resolved,
+            system=system,
+            messages=messages,
+            tools=tools,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            response_json=response_json,
+            request_timeout=request_timeout,
         )
 
 

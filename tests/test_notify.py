@@ -690,6 +690,16 @@ async def test_missing_key_records_run_failed_once_per_window(tmp_paths, sample_
 async def test_integration_error_records_run_failed(tmp_paths, sample_agent):
     from delegata.integrations import IntegrationRecord
 
+    # Critic off so integrations dispatch in run_task (Layer B would defer them).
+    (tmp_paths / "policies" / "rules.yaml").write_text(
+        "type_inference:\n  code: [bug]\n  knowledge: [research]\n  ops: [email]\n"
+        "default_type: knowledge\napproval:\n  required_types: [ops]\n"
+        "  external_action_keywords: []\n"
+        "status_after_success:\n  done:\n    - type: knowledge\n      approval: auto\n"
+        "auto_done: []\n"
+        'critic:\n  mode: "off"\n  max_daily_usd: 0.50\n  timeout_seconds: 60\n',
+        encoding="utf-8",
+    )
     write_work_task(make_task(task_id="task-int", integrations=["slack-draft"]))
     engine = MagicMock()
     engine.run = AsyncMock(

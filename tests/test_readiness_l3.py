@@ -238,6 +238,17 @@ def test_auto_done_never_touches_local_runtime_code(tmp_paths, tmp_path):
 
 INTEGRATIONS_ENABLED = "slack-draft:\n  enabled: true\n"
 
+# Layer B holds knowledge+auto at review+pending and defers integrations; these
+# adapter tests exercise immediate dispatch, so keep the critic off.
+CRITIC_OFF_RULES = (
+    "type_inference:\n  code: [bug]\n  knowledge: [research]\n  ops: [email]\n"
+    "default_type: knowledge\napproval:\n  required_types: [ops]\n"
+    "  external_action_keywords: []\n"
+    "status_after_success:\n  done:\n    - type: knowledge\n      approval: auto\n"
+    "auto_done: []\n"
+    'critic:\n  mode: "off"\n  max_daily_usd: 0.50\n  timeout_seconds: 60\n'
+)
+
 
 def test_adapter_disabled_by_default(tmp_paths):
     task = make_task(integrations=["slack-draft"], approval="auto")
@@ -281,6 +292,9 @@ def test_unknown_adapter_reports_error(tmp_paths):
 
 @pytest.mark.asyncio
 async def test_integration_audit_trail_in_run_log(tmp_paths, sample_agent):
+    (tmp_paths / "policies" / "rules.yaml").write_text(
+        CRITIC_OFF_RULES, encoding="utf-8"
+    )
     (tmp_paths / "policies" / "integrations.yaml").write_text(
         INTEGRATIONS_ENABLED, encoding="utf-8"
     )
@@ -298,6 +312,9 @@ async def test_integration_audit_trail_in_run_log(tmp_paths, sample_agent):
 
 @pytest.mark.asyncio
 async def test_integration_failure_blocks_task(tmp_paths, sample_agent, monkeypatch):
+    (tmp_paths / "policies" / "rules.yaml").write_text(
+        CRITIC_OFF_RULES, encoding="utf-8"
+    )
     (tmp_paths / "policies" / "integrations.yaml").write_text(
         INTEGRATIONS_ENABLED, encoding="utf-8"
     )

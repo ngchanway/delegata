@@ -8,6 +8,18 @@ for the 0.x line. The version is the `version` field in `pyproject.toml`.
 
 ## [Unreleased]
 
+### Changed
+
+- Layer B critic hardening (PR #31 review): blocking SDK calls are offloaded with
+  `asyncio.to_thread` and HTTP timeouts so critic timeouts actually fire; 
+  `apply_critic_outcome` re-reads under `task_lock` and never overwrites a human
+  Reject; daemon/spawn coordinate via pending→grading claims; daily spend ledger
+  fails closed on corrupt JSON with flock + atomic writes and reserve/settle;
+  integrations are deferred while `critic_verdict` is `pending`; daemon passes
+  empty summaries through to Layer A and isolates per-task critic errors;
+  `reject_task` / `reopen_task` clear stale `critic_verdict`; score parsing
+  rejects bool/NaN/±inf.
+
 ### Added
 
 - Production Layer B LLM critic (#21). `policies/rules.yaml` gains a `critic:`

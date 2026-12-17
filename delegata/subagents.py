@@ -241,6 +241,7 @@ async def _run_with_eval(
             not skip_critic
             and result.status == "completed"
             and verdict.layer == "critic"
+            and verdict.skipped_reason != "already_grading"
         ):
             task = find_task_by_id(task_id) or task
             apply_critic_outcome(task, verdict)
@@ -325,20 +326,6 @@ async def _run_with_eval(
 
 
 def _summary_from_log(path) -> str | None:
-    if path is None:
-        return None
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
-        return None
-    marker = "## Summary"
-    if marker not in text:
-        return None
-    after = text.split(marker, 1)[1]
-    # Stop at next heading
-    lines = []
-    for line in after.splitlines()[1:]:
-        if line.startswith("## "):
-            break
-        lines.append(line)
-    return "\n".join(lines).strip() or None
+    from .runlogs import summary_from_run_log
+
+    return summary_from_run_log(path)

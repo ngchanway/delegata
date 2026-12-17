@@ -69,6 +69,7 @@ def _as_critic_verdict(value: object) -> CriticVerdict | None:
     text = _as_str(value)
     if (
         text == "pending"
+        or text == "grading"
         or text == "passed"
         or text == "failed"
         or text == "unavailable"
