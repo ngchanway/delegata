@@ -103,6 +103,11 @@ The plist is a template. It is not installed by `delegata init`.
 ## Security notes
 
 - Messages from anyone not on the allow-list are dropped and noted in `telegram.log` (user id only).
+- Inline button callback tokens are scoped to the chat (and user) that minted them, expire after
+  24 hours, and are capped in `telegram-state.json`. A mismatched or expired tap replies
+  `That button expired. Send /tasks.` without mutating another user's token or the task.
+  High-risk Confirm pending records are likewise user-scoped. After upgrading from an older
+  state file, re-list once (`/tasks`) so cards get fresh scoped tokens.
 - Tasks tied to confidential projects (registry `confidential: true`, or names in
   `confidential_projects`) are described generically in Telegram.
 - Do not commit tokens, user ids, or client names into the repository.

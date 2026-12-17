@@ -274,7 +274,7 @@ def test_text_naming_a_confidential_term_is_withheld_line_by_line(tmp_paths):
     settings([11], confidential_projects=["client-alpha"])
     ok = notify.Event("1", "run_failed", "plain", "Fine", "all good", "k1", "")
     leaky = notify.Event("2", "run_failed", "x", "client-alpha plan", "d", "k2", "")
-    out = render_digest([(ok, None), (leaky, None)], BotState())
+    out = render_digest([(ok, None), (leaky, None)], BotState(), chat_id=11)
     assert "plain — Fine" in out.text
     assert "client-alpha" not in out.text
     assert "This update is about a confidential project." in out.text
@@ -668,3 +668,35 @@ async def test_partial_success_keeps_the_event_pending_and_counts_the_failure(
     stored = outbox()["events"][0]
     assert stored["status"] == "pending"
     assert stored["delivered_to"] == [111] and stored["attempts"] == 1
+
+
+@pytest.mark.asyncio
+async def test_alert_callback_tokens_are_chat_scoped(tmp_paths):
+    settings([11, 12])
+    task = create_task_from_text("Send email to stakeholders", task_type="ops")
+    # Remember each user's private chat so alerts resolve user_id.
+    from delegata.telegram.config import remember_chat
+
+    remember_chat(11, 11)
+    remember_chat(12, 12)
+    notify.scan_approvals(now=at())
+    bot = FakeBot()
+    await deliver_outbox(bot, now=at(), throttle=throttle(), markup=_markup)
+    assert len(bot.sent) == 2
+    # Each chat gets its own token entry for the same task.
+    state = load_state()
+    scoped = [
+        entry for entry in state.tokens.values() if entry.task_id == task.frontmatter.id
+    ]
+    chats = {entry.chat_id for entry in scoped}
+    assert chats == {11, 12}
+    # User 12 cannot use user 11's button; user 11's token stays.
+    row = bot.sent[0]["reply_markup"].inline_keyboard[0]
+    approve = row[0].callback_data
+    owner_chat = bot.sent[0]["chat_id"]
+    other = 12 if owner_chat == 11 else 11
+    refused = handle_callback(user_id=other, chat_id=other, data=approve, now=at(1))
+    assert any("expired" in reply.text.lower() for reply in refused)
+    assert approve.split(":", 1)[1] in load_state().tokens
+    still = require(find_task_by_id(task.frontmatter.id))
+    assert still.frontmatter.approval == "required"

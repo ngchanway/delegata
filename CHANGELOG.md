@@ -8,6 +8,15 @@ for the 0.x line. The version is the `version` field in `pyproject.toml`.
 
 ## [Unreleased]
 
+### Changed
+
+- Telegram bot hardening before multi-user use (#13): `load_state()` prunes malformed or legacy
+  pending confirms and unscoped string-only callback tokens in memory (without writing from
+  read-only paths); callback tokens and high-risk Confirm pending records are scoped to chat/user;
+  tokens carry a creation timestamp with a 24-hour TTL, are reused only for the same scope while
+  unexpired, and are capped (500 newest); sensitive-term redaction caches registry/work-file stats
+  with a 60-second safety net. See `docs/telegram.md`.
+
 ## [0.2.0] - 2026-12-17
 
 ### Added

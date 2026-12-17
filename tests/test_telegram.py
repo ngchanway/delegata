@@ -14,8 +14,10 @@ from delegata.paths import PATHS
 from delegata.tasks import create_task_from_text, find_task_by_id
 from delegata.telegram.config import (
     BotState,
+    CallbackToken,
     load_settings,
     load_state,
+    make_callback_token,
     save_state,
     write_settings_file,
 )
@@ -63,6 +65,32 @@ def _settings(allow: list[int], **extra: object) -> None:
     }
     payload.update(extra)
     write_settings_file(payload)
+
+
+def _token_state(
+    token: str,
+    task_id: str,
+    *,
+    chat_id: int,
+    user_id: int | None = None,
+    created_at: datetime | str | None = None,
+) -> BotState:
+    """BotState with one chat-scoped callback token (replaces legacy string map)."""
+    owner = user_id if user_id is not None else chat_id
+    return BotState(
+        tokens={
+            token: make_callback_token(
+                task_id,
+                chat_id=chat_id,
+                user_id=owner,
+                # Default to wall clock so load_state() TTL prune does not drop it.
+                created_at=created_at
+                if created_at is not None
+                else datetime.now(tz=UTC),
+            )
+        },
+        chats={str(owner): chat_id},
+    )
 
 
 def test_allowlist_rejects_stranger(tmp_paths):
@@ -147,8 +175,7 @@ def test_callback_confirm_double_tap(tmp_paths):
     _settings([3])
     task = create_task_from_text("deploy to production now", task_type="ops")
     token = "deadbeef"
-    state = BotState(tokens={token: task.frontmatter.id})
-    save_state(state)
+    save_state(_token_state(token, task.frontmatter.id, chat_id=3, user_id=3))
 
     first = handle_callback(
         user_id=3,
@@ -289,7 +316,7 @@ def test_cross_path_button_then_text_confirm(tmp_paths):
     _settings([12])
     task = create_task_from_text("deploy to production tonight", task_type="ops")
     token = "aabbccdd"
-    save_state(BotState(tokens={token: task.frontmatter.id}))
+    save_state(_token_state(token, task.frontmatter.id, chat_id=12, user_id=12))
     first = handle_callback(
         user_id=12,
         chat_id=12,
@@ -315,7 +342,7 @@ def test_cancel_clears_pending_approval(tmp_paths):
     _settings([13])
     task = create_task_from_text("delete production database", task_type="ops")
     token = "eeff0011"
-    save_state(BotState(tokens={token: task.frontmatter.id}))
+    save_state(_token_state(token, task.frontmatter.id, chat_id=13, user_id=13))
     handle_callback(
         user_id=13,
         chat_id=13,
@@ -461,8 +488,9 @@ def test_malformed_state_file_loads(tmp_paths):
         encoding="utf-8",
     )
     state = load_state()
-    assert state.tokens == {"good": "task-1"}
-    assert "task-1" in state.pending
+    # Legacy string-only tokens and fingerprint-less pending are pruned in memory.
+    assert state.tokens == {}
+    assert "task-1" not in state.pending
     assert "broken" not in state.pending
     assert state.chats == {"1": 99}
     assert len(state.held) == 1
@@ -557,7 +585,7 @@ def test_stale_pending_cannot_approve_after_task_changes(tmp_paths):
 
     rejected = create_task_from_text("email the whole company", task_type="ops")
     token = "aabb0011"
-    save_state(BotState(tokens={token: rejected.frontmatter.id}))
+    save_state(_token_state(token, rejected.frontmatter.id, chat_id=24, user_id=24))
     handle_callback(
         user_id=24,
         chat_id=24,
@@ -622,7 +650,7 @@ def test_approve_reject_retry_requires_fresh_approval(tmp_paths):
     task = create_task_from_text("deploy to production now", task_type="ops")
     assert task.frontmatter.approval == "required"
     token = "f0e1d2c3"
-    save_state(BotState(tokens={token: task.frontmatter.id}))
+    save_state(_token_state(token, task.frontmatter.id, chat_id=30, user_id=30))
 
     handle_callback(
         user_id=30,
@@ -805,7 +833,7 @@ def test_cancel_without_pending_is_noop(tmp_paths):
     _settings([34])
     task = create_task_from_text("delete production backups", task_type="ops")
     token = "ccddeeff"
-    save_state(BotState(tokens={token: task.frontmatter.id}))
+    save_state(_token_state(token, task.frontmatter.id, chat_id=34, user_id=34))
     replies = handle_callback(
         user_id=34,
         chat_id=34,
@@ -888,8 +916,8 @@ def test_legacy_pending_without_fingerprint_refused(tmp_paths):
         encoding="utf-8",
     )
     state = load_state()
-    assert task.frontmatter.id in state.pending
-    assert state.pending[task.frontmatter.id].fingerprint == ""
+    # Empty-fingerprint legacy pending is pruned on load (in memory only).
+    assert task.frontmatter.id not in state.pending
 
     confirm = handle_text(
         user_id=36,
@@ -933,7 +961,7 @@ def test_non_high_risk_required_approves_in_one_step(tmp_paths):
 
     tapped = _non_high_risk_required("Compare research notes briefly")
     token = "a1b2c3d4"
-    save_state(BotState(tokens={token: tapped.frontmatter.id}))
+    save_state(_token_state(token, tapped.frontmatter.id, chat_id=41, user_id=41))
     button = handle_callback(
         user_id=41,
         chat_id=41,
@@ -968,7 +996,7 @@ def test_non_high_risk_auto_approve_is_noop(tmp_paths):
     assert read_task_file(after_typed.path).body == before
 
     token = "b2c3d4e5"
-    save_state(BotState(tokens={token: task.frontmatter.id}))
+    save_state(_token_state(token, task.frontmatter.id, chat_id=42, user_id=42))
     button = handle_callback(
         user_id=42,
         chat_id=42,
@@ -1005,7 +1033,7 @@ def test_non_high_risk_typed_confirm_approves_but_confirm_button_needs_pending(
 
     button_task = _non_high_risk_required("Write up the architecture notes")
     token = "c3d4e5f6"
-    save_state(BotState(tokens={token: button_task.frontmatter.id}))
+    save_state(_token_state(token, button_task.frontmatter.id, chat_id=43, user_id=43))
     confirm = handle_callback(
         user_id=43,
         chat_id=43,
@@ -1038,7 +1066,7 @@ def test_high_risk_confirm_without_prior_approve_is_noop(tmp_paths):
     )
 
     token = "d4e5f6a7"
-    save_state(BotState(tokens={token: task.frontmatter.id}))
+    save_state(_token_state(token, task.frontmatter.id, chat_id=44, user_id=44))
     button = handle_callback(
         user_id=44,
         chat_id=44,
@@ -1102,3 +1130,297 @@ def test_confirm_at_until_boundary_succeeds_then_expires(tmp_paths):
         == "required"
     )
     assert expired.frontmatter.id not in load_state().pending
+
+
+def test_load_state_prunes_malformed_and_legacy_pending(tmp_paths):
+    from delegata.telegram.config import state_path
+
+    _settings([50])
+    path = state_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        """
+{
+  "tokens": {},
+  "pending": {
+    "empty-fp": {"action": "approve", "until": "2099-01-01T00:00:00+00:00", "fingerprint": "", "user_id": 50},
+    "bad-action": {"action": "reject", "until": "2099-01-01T00:00:00+00:00", "fingerprint": "abc", "user_id": 50},
+    "bad-until": {"action": "approve", "until": "not-a-timestamp", "fingerprint": "abc", "user_id": 50},
+    "no-user": {"action": "approve", "until": "2099-01-01T00:00:00+00:00", "fingerprint": "abc"},
+    "ok": {"action": "approve", "until": "2099-01-01T00:00:00+00:00", "fingerprint": "abc123", "user_id": 50}
+  },
+  "chats": {},
+  "held": [],
+  "last_briefing_date": null
+}
+""",
+        encoding="utf-8",
+    )
+    state = load_state()
+    assert set(state.pending) == {"ok"}
+    assert state.pending["ok"].user_id == 50
+    # Read-only: disk still has the legacy records.
+    on_disk = path.read_text(encoding="utf-8")
+    assert "empty-fp" in on_disk
+    assert "ok" in on_disk
+
+
+def test_load_state_prunes_legacy_string_tokens(tmp_paths):
+    from delegata.telegram.config import state_path
+
+    _settings([51])
+    path = state_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        """
+{
+  "tokens": {
+    "legacy01": "task-old",
+    "scoped01": {
+      "task_id": "task-new",
+      "chat_id": 51,
+      "user_id": 51,
+      "created_at": "2099-01-01T00:00:00+00:00"
+    },
+    "expired1": {
+      "task_id": "task-old",
+      "chat_id": 51,
+      "user_id": 51,
+      "created_at": "2000-01-01T00:00:00+00:00"
+    }
+  },
+  "pending": {},
+  "chats": {},
+  "held": [],
+  "last_briefing_date": null
+}
+""",
+        encoding="utf-8",
+    )
+    state = load_state()
+    assert "legacy01" not in state.tokens
+    assert "expired1" not in state.tokens
+    assert "scoped01" in state.tokens
+    assert state.tokens["scoped01"].task_id == "task-new"
+    assert isinstance(state.tokens["scoped01"], CallbackToken)
+
+
+def test_cross_chat_callback_rejects_without_deleting_owner_token(tmp_paths):
+    _settings([60, 61])
+    task = create_task_from_text("deploy to production now", task_type="ops")
+    token = "cafebabe"
+    save_state(_token_state(token, task.frontmatter.id, chat_id=60, user_id=60))
+
+    refused = handle_callback(
+        user_id=61,
+        chat_id=61,
+        data=f"a:{token}",
+        now=datetime(2026, 6, 1, 12, 0, tzinfo=UTC),
+    )
+    assert any("expired" in reply.text.lower() for reply in refused)
+    assert (
+        require(find_task_by_id(task.frontmatter.id)).frontmatter.approval == "required"
+    )
+    # Owner's token must still be present and usable.
+    assert token in load_state().tokens
+    owner = handle_callback(
+        user_id=60,
+        chat_id=60,
+        data=f"a:{token}",
+        now=datetime(2026, 6, 1, 12, 0, 30, tzinfo=UTC),
+    )
+    assert any("High-risk" in reply.text or "Confirm" in reply.text for reply in owner)
+
+
+def test_cross_user_pending_confirm_does_not_clear_owner(tmp_paths):
+    _settings([62, 63])
+    task = create_task_from_text("send billing email", task_type="ops")
+    now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+    handle_text(
+        user_id=62,
+        chat_id=62,
+        text=f"/approve {task.frontmatter.id}",
+        now=now,
+    )
+    pending = load_state().pending[task.frontmatter.id]
+    assert pending.user_id == 62
+
+    refused = handle_text(
+        user_id=63,
+        chat_id=63,
+        text=f"/approve {task.frontmatter.id} confirm",
+        now=datetime(2026, 6, 1, 12, 1, tzinfo=UTC),
+    )
+    assert any("expired" in reply.text.lower() for reply in refused)
+    assert task.frontmatter.id in load_state().pending
+    assert load_state().pending[task.frontmatter.id].user_id == 62
+    assert (
+        require(find_task_by_id(task.frontmatter.id)).frontmatter.approval == "required"
+    )
+
+    ok = handle_text(
+        user_id=62,
+        chat_id=62,
+        text=f"/approve {task.frontmatter.id} confirm",
+        now=datetime(2026, 6, 1, 12, 2, tzinfo=UTC),
+    )
+    assert any("Approved" in reply.text for reply in ok)
+    assert require(find_task_by_id(task.frontmatter.id)).frontmatter.approval == "auto"
+
+
+def test_callback_token_expires_and_rotates(tmp_paths):
+    from datetime import timedelta
+
+    from delegata.telegram.config import CALLBACK_TOKEN_TTL
+    from delegata.telegram.service import _token_for
+
+    _settings([70])
+    task = create_task_from_text("deploy the canary", task_type="ops")
+    now = datetime.now(tz=UTC)
+    minted_at = now - CALLBACK_TOKEN_TTL - timedelta(seconds=5)
+    token = "abcd1234"
+    save_state(
+        _token_state(
+            token,
+            task.frontmatter.id,
+            chat_id=70,
+            user_id=70,
+            created_at=minted_at,
+        )
+    )
+
+    replies = handle_callback(
+        user_id=70,
+        chat_id=70,
+        data=f"a:{token}",
+        now=now,
+    )
+    assert any("expired" in reply.text.lower() for reply in replies)
+    assert token not in load_state().tokens
+
+    state = load_state()
+    fresh = _token_for(
+        state,
+        task.frontmatter.id,
+        chat_id=70,
+        user_id=70,
+        now=now,
+    )
+    assert fresh != token
+    save_state(state)
+    # Same scope reuses the unexpired token.
+    again = _token_for(
+        state,
+        task.frontmatter.id,
+        chat_id=70,
+        user_id=70,
+        now=now + timedelta(minutes=1),
+    )
+    assert again == fresh
+    # Different chat mints a new token.
+    other = _token_for(
+        state,
+        task.frontmatter.id,
+        chat_id=71,
+        user_id=71,
+        now=now + timedelta(minutes=1),
+    )
+    assert other != fresh
+
+
+def test_callback_token_cap_keeps_newest(tmp_paths):
+    from datetime import timedelta
+
+    from delegata.telegram.config import MAX_CALLBACK_TOKENS, cap_callback_tokens
+
+    _settings([72])
+    state = BotState()
+    base = datetime(2026, 1, 1, tzinfo=UTC)
+    total = MAX_CALLBACK_TOKENS + 25
+    for index in range(total):
+        token = f"{index:08x}"
+        state.tokens[token] = make_callback_token(
+            f"task-{index}",
+            chat_id=72,
+            user_id=72,
+            created_at=base + timedelta(seconds=index),
+        )
+    assert len(state.tokens) > MAX_CALLBACK_TOKENS
+    assert cap_callback_tokens(state) is True
+    assert len(state.tokens) == MAX_CALLBACK_TOKENS
+    # Newest timestamps survive.
+    newest = f"{(total - 1):08x}"
+    oldest = f"{0:08x}"
+    assert newest in state.tokens
+    assert oldest not in state.tokens
+
+
+def test_redaction_cache_hits_and_invalidates(tmp_paths):
+    from unittest.mock import patch
+
+    from delegata.telegram import redact as redact_mod
+
+    _settings([80], confidential_projects=["cache-client"])
+    redact_mod.clear_cache()
+
+    with patch.object(
+        redact_mod,
+        "_build_sensitive_terms",
+        wraps=redact_mod._build_sensitive_terms,
+    ) as build:
+        first = redact_mod.sensitive_terms()
+        second = redact_mod.sensitive_terms()
+        assert build.call_count == 1
+        assert first == second
+
+        # Registry change must invalidate.
+        _write_registry(
+            tmp_paths,
+            {
+                "cache-client": {
+                    "repo": str(tmp_paths / "cache-repo"),
+                    "confidential": True,
+                    "aliases": ["cache-alias"],
+                }
+            },
+        )
+        (tmp_paths / "cache-repo").mkdir(exist_ok=True)
+        third = redact_mod.sensitive_terms()
+        assert build.call_count == 2
+        assert any("cache-alias" in term.lower() for term in third)
+
+        # New confidential work file invalidates.
+        create_task_from_text(
+            "Secret cache-client board pack for Q4",
+            project="cache-client",
+        )
+        fourth = redact_mod.sensitive_terms()
+        assert build.call_count == 3
+        assert any("board pack" in term.lower() for term in fourth)
+
+        redact_mod.clear_cache()
+        redact_mod.sensitive_terms()
+        assert build.call_count == 4
+
+
+def test_redaction_cache_rebuilds_on_stat_error(tmp_paths):
+    from unittest.mock import patch
+
+    from delegata.telegram import redact as redact_mod
+
+    _settings([81], confidential_projects=["stat-client"])
+    redact_mod.clear_cache()
+    redact_mod.sensitive_terms()
+
+    with (
+        patch.object(redact_mod, "_file_stat", return_value=redact_mod._STAT_ERROR),
+        patch.object(
+            redact_mod,
+            "_build_sensitive_terms",
+            wraps=redact_mod._build_sensitive_terms,
+        ) as build,
+    ):
+        redact_mod.sensitive_terms()
+        redact_mod.sensitive_terms()
+        # Stat errors fail safe: never stick as a cache hit.
+        assert build.call_count == 2

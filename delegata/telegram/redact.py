@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import re
+import time
+from dataclasses import dataclass
+from pathlib import Path
 
+from ..paths import PATHS
 from ..projects import load_project_registry
 from ..tasks import list_work_tasks
 from ..types import TaskFile
@@ -18,6 +22,98 @@ _SKIP_LINES = {
     "---",
     "## capture",
 }
+
+# Rebuild at least this often even when file stats look unchanged.
+_CACHE_MAX_AGE_SECONDS = 60.0
+
+FileStat = tuple[int, int, int]  # mtime_ns, size, inode
+# Stable marker for a path that does not exist (cacheable).
+_MISSING: FileStat = (-1, -1, -1)
+# Unstable marker for a stat OSError on an existing path (never cache-hit).
+_STAT_ERROR: FileStat = (-2, -2, -2)
+
+
+@dataclass(frozen=True)
+class _CacheKey:
+    confidential: tuple[str, ...]
+    registry: FileStat
+    work_files: tuple[tuple[str, FileStat], ...]
+
+
+@dataclass
+class _CacheEntry:
+    key: _CacheKey
+    terms: list[str]
+    built_at: float
+
+
+_terms_cache: _CacheEntry | None = None
+
+
+def clear_cache() -> None:
+    """Drop the sensitive-terms cache. Tests call this between fixtures."""
+    global _terms_cache
+    _terms_cache = None
+
+
+# Alias kept for callers that prefer a leading underscore.
+_clear_cache = clear_cache
+
+
+def _file_stat(path: Path) -> FileStat:
+    """Return (mtime_ns, size, inode), ``_MISSING``, or ``_STAT_ERROR``.
+
+    A missing file is a stable cache key. An ``OSError`` while stating an
+    existing path fails safe: callers treat ``_STAT_ERROR`` as a cache miss.
+    """
+    try:
+        st = path.stat()
+    except FileNotFoundError:
+        return _MISSING
+    except OSError:
+        return _STAT_ERROR
+    try:
+        inode = int(getattr(st, "st_ino", 0) or 0)
+        return (int(st.st_mtime_ns), int(st.st_size), inode)
+    except (OSError, TypeError, ValueError):
+        return _STAT_ERROR
+
+
+def _registry_path() -> Path:
+    return PATHS.resolve_layered("projects", "registry.yaml")
+
+
+def _work_file_stats() -> tuple[tuple[str, FileStat], ...]:
+    work = PATHS.work
+    try:
+        paths = sorted(work.glob("*.md"))
+    except OSError:
+        return (("*", _STAT_ERROR),)
+    entries: list[tuple[str, FileStat]] = []
+    for path in paths:
+        try:
+            name = path.name
+        except OSError:
+            return (("*", _STAT_ERROR),)
+        entries.append((name, _file_stat(path)))
+    return tuple(entries)
+
+
+def _cache_key(settings: TelegramSettings) -> _CacheKey:
+    confidential = tuple(
+        name.strip().lower() for name in settings.confidential_projects if name.strip()
+    )
+    return _CacheKey(
+        confidential=confidential,
+        registry=_file_stat(_registry_path()),
+        work_files=_work_file_stats(),
+    )
+
+
+def _key_has_stat_error(key: _CacheKey) -> bool:
+    if key.registry == _STAT_ERROR:
+        return True
+    return any(stat == _STAT_ERROR for _, stat in key.work_files)
 
 
 def _flagged(entry: object) -> bool:
@@ -82,8 +178,7 @@ def _term_in(text: str, term: str) -> bool:
     return term.lower() in text.lower()
 
 
-def sensitive_terms(settings: TelegramSettings | None = None) -> list[str]:
-    settings = settings or load_settings()
+def _build_sensitive_terms(settings: TelegramSettings) -> list[str]:
     terms: list[str] = []
     registry = load_project_registry()
     flagged: set[str] = set()
@@ -115,6 +210,35 @@ def sensitive_terms(settings: TelegramSettings | None = None) -> list[str]:
             if len(cleaned) >= 12 and cleaned.lower() not in _SKIP_LINES:
                 terms.append(cleaned)
     return [term for term in terms if term and len(term.strip()) >= 4]
+
+
+def sensitive_terms(settings: TelegramSettings | None = None) -> list[str]:
+    """Terms that must not appear on Telegram.
+
+    Results are cached on confidential settings plus registry/work-file stats,
+    with a 60-second maximum age so new confidential tasks are picked up without
+    reparsing on every card. Any ``stat`` error fails safe by rebuilding.
+    """
+    global _terms_cache
+    settings = settings or load_settings()
+    key = _cache_key(settings)
+    now = time.monotonic()
+    cached = _terms_cache
+    if (
+        cached is not None
+        and cached.key == key
+        and (now - cached.built_at) < _CACHE_MAX_AGE_SECONDS
+        # Stat errors fail safe: never serve a hit built on _STAT_ERROR.
+        and not _key_has_stat_error(key)
+    ):
+        return list(cached.terms)
+    terms = _build_sensitive_terms(settings)
+    # Only remember a clean key; an erroring key must rebuild next time.
+    if not _key_has_stat_error(key):
+        _terms_cache = _CacheEntry(key=key, terms=list(terms), built_at=now)
+    else:
+        _terms_cache = None
+    return terms
 
 
 def contains_sensitive(text: str, settings: TelegramSettings | None = None) -> bool:
