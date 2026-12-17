@@ -10,6 +10,16 @@ for the 0.x line. The version is the `version` field in `pyproject.toml`.
 
 ### Added
 
+- Cost and observability (#36): Anthropic prompt caching (`cache_control: ephemeral`) on the
+  clone's stable system prompt block and tool definitions; `Span` records
+  `cache_creation_input_tokens` / `cache_read_input_tokens` (default 0 for old JSONL); cost math
+  bills cache write at 1.25× and cache read at 0.1× base input price without double-counting
+  uncached input. Daemon fail-closed `max_daily_cost_usd` in `policies/rules.yaml` (UTC calendar
+  day; every `run_task` writes a `run` span so task spend counts; corrupt traces, invalid caps, or
+  a broken `rules.yaml` block new runs). `delegata traces export --otlp-json` emits OTLP JSON
+  (`resourceSpans`) mapped to OpenTelemetry GenAI attributes with no collector or OpenTelemetry
+  SDK dependency; `execute_tool` spans are INTERNAL without duplicated usage tokens. See
+  `docs/daemon.md`.
 - Installable wheel and PyPI Trusted Publishing (#34). Default assets (`agents/`, `policies/`,
   `skills/`, `evals/`, `projects/`, `examples/`, `.env.example`) ship as package data under
   `delegata._data` and resolve via `importlib.resources` when there is no source checkout, so

@@ -182,6 +182,45 @@ def test_calculate_cost_claude_sonnet():
     assert cost == pytest.approx(0.7, abs=0.01)
 
 
+def test_calculate_cost_with_cache_tokens_no_double_count():
+    """Cache write/read use multipliers; uncached input is billed once."""
+    from delegata.engines.models import (
+        CACHE_CREATION_MULTIPLIER,
+        CACHE_READ_MULTIPLIER,
+    )
+
+    # Sonnet: $2 / MTok input, $10 / MTok output
+    cost = calculate_cost(
+        "claude-sonnet-5-5",
+        100_000,  # uncached
+        10_000,
+        cache_creation_input_tokens=40_000,
+        cache_read_input_tokens=20_000,
+    )
+    expected = (
+        (100_000 / 1_000_000) * 2.0
+        + (40_000 / 1_000_000) * 2.0 * CACHE_CREATION_MULTIPLIER
+        + (20_000 / 1_000_000) * 2.0 * CACHE_READ_MULTIPLIER
+        + (10_000 / 1_000_000) * 10.0
+    )
+    assert cost == pytest.approx(expected, abs=0.000001)
+    # Without cache kwargs, cost must match the pre-caching formula.
+    baseline = calculate_cost("claude-sonnet-5-5", 100_000, 10_000)
+    assert baseline == pytest.approx(0.3, abs=0.000001)
+    assert cost > baseline
+
+
+def test_calculate_cost_defaults_missing_cache_to_zero():
+    cost = calculate_cost("claude-sonnet-5-5", 1_000, 0)
+    assert cost == calculate_cost(
+        "claude-sonnet-5-5",
+        1_000,
+        0,
+        cache_creation_input_tokens=0,
+        cache_read_input_tokens=0,
+    )
+
+
 def test_calculate_cost_gemini_flash():
     """Test cost calculation for Gemini 3.8 Flash (standard post-promo price)."""
     cost = calculate_cost("gemini-3.8-flash", 100_000, 50_000)

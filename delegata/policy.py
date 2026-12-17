@@ -21,6 +21,10 @@ CriticMode = Literal["off", "unreviewed", "always"]
 DEFAULT_CRITIC_MODE: CriticMode = "unreviewed"
 DEFAULT_CRITIC_MAX_DAILY_USD = 0.50
 DEFAULT_CRITIC_TIMEOUT_SECONDS = 60.0
+# Daemon daily spend cap: null / omitted / false → disabled. A finite number
+# (including 0) enables the fail-closed gate. Invalid values fail validation and
+# fail closed at runtime rather than allowing unbounded spend.
+DEFAULT_MAX_DAILY_COST_USD: float | None = None
 
 # Fallback rules used when policies/rules.yaml is missing or malformed.
 # Kept in sync with the shipped rules file.
@@ -92,6 +96,8 @@ DEFAULT_RULES: dict[str, Any] = {
         "max_daily_usd": DEFAULT_CRITIC_MAX_DAILY_USD,
         "timeout_seconds": DEFAULT_CRITIC_TIMEOUT_SECONDS,
     },
+    # Optional daemon spend cap (USD) for the UTC calendar day. Null = disabled.
+    "max_daily_cost_usd": DEFAULT_MAX_DAILY_COST_USD,
 }
 
 
@@ -102,6 +108,21 @@ class CriticPolicy:
     mode: CriticMode
     max_daily_usd: float
     timeout_seconds: float
+
+
+@dataclass(frozen=True)
+class DaemonSpendPolicy:
+    """Daemon daily spend cap from ``policies/rules.yaml``.
+
+    ``max_daily_cost_usd`` is ``None`` when the cap is disabled. ``invalid`` is
+    True when a value was present but not a finite non-negative number, or when
+    ``rules.yaml`` exists but cannot be read/parsed — callers must fail closed
+    (block daemon runs) rather than treat that as disabled.
+    """
+
+    max_daily_cost_usd: float | None
+    invalid: bool = False
+    reason: str = ""
 
 
 @dataclass(frozen=True)
@@ -303,8 +324,22 @@ def validate_policy_rules() -> list[str]:
             problems.append("auto_done must not include ops tasks (delegation.md)")
 
     problems.extend(_validate_critic_section(rules.get("critic")))
+    problems.extend(_validate_max_daily_cost_usd(rules.get("max_daily_cost_usd")))
 
     return problems
+
+
+def _validate_max_daily_cost_usd(raw: object) -> list[str]:
+    """Validate optional top-level ``max_daily_cost_usd`` (null disables)."""
+    if raw is None or raw is False:
+        return []
+    if isinstance(raw, bool):
+        return ["max_daily_cost_usd must be a finite non-negative number or null"]
+    if not isinstance(raw, (int, float)):
+        return ["max_daily_cost_usd must be a finite non-negative number or null"]
+    if not math.isfinite(raw) or raw < 0:
+        return ["max_daily_cost_usd must be a finite non-negative number or null"]
+    return []
 
 
 def _validate_critic_section(critic: object) -> list[str]:
@@ -379,6 +414,75 @@ def critic_policy(rules: dict[str, Any] | None = None) -> CriticPolicy:
         max_daily_usd=float(max_daily),
         timeout_seconds=float(timeout),
     )
+
+
+def _daemon_spend_from_mapping(loaded: dict[str, Any]) -> DaemonSpendPolicy:
+    if "max_daily_cost_usd" not in loaded:
+        return DaemonSpendPolicy(max_daily_cost_usd=None, invalid=False)
+    raw = loaded.get("max_daily_cost_usd")
+    if raw is None or raw is False:
+        return DaemonSpendPolicy(max_daily_cost_usd=None, invalid=False)
+    if isinstance(raw, bool):
+        return DaemonSpendPolicy(
+            max_daily_cost_usd=None,
+            invalid=True,
+            reason="max_daily_cost_usd must be a finite non-negative number or null",
+        )
+    if not isinstance(raw, (int, float)) or not math.isfinite(raw) or raw < 0:
+        return DaemonSpendPolicy(
+            max_daily_cost_usd=None,
+            invalid=True,
+            reason="max_daily_cost_usd must be a finite non-negative number or null",
+        )
+    return DaemonSpendPolicy(max_daily_cost_usd=float(raw), invalid=False)
+
+
+def daemon_spend_policy(rules: dict[str, Any] | None = None) -> DaemonSpendPolicy:
+    """Daemon ``max_daily_cost_usd`` from policy.
+
+    Omitted / null / false → disabled (``max_daily_cost_usd=None``,
+    ``invalid=False``). A finite non-negative number enables the cap. Any other
+    value sets ``invalid=True`` so the daemon can fail closed.
+
+    When ``rules`` is omitted and ``policies/rules.yaml`` exists but is
+    unreadable or not valid YAML, returns ``invalid=True`` (fail closed) rather
+    than falling back to ``DEFAULT_RULES`` and silently disabling the cap.
+    """
+    if rules is not None:
+        if not isinstance(rules, dict):
+            return DaemonSpendPolicy(
+                max_daily_cost_usd=None,
+                invalid=True,
+                reason="policy rules must be a mapping",
+            )
+        return _daemon_spend_from_mapping(rules)
+
+    rules_path = PATHS.resolve_layered("policies", "rules.yaml")
+    if not rules_path.exists():
+        return _daemon_spend_from_mapping(DEFAULT_RULES)
+    try:
+        text = rules_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        return DaemonSpendPolicy(
+            max_daily_cost_usd=None,
+            invalid=True,
+            reason=f"cannot read rules.yaml: {exc}",
+        )
+    try:
+        loaded = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        return DaemonSpendPolicy(
+            max_daily_cost_usd=None,
+            invalid=True,
+            reason=f"rules.yaml is not valid YAML: {exc}",
+        )
+    if not isinstance(loaded, dict):
+        return DaemonSpendPolicy(
+            max_daily_cost_usd=None,
+            invalid=True,
+            reason="rules.yaml must be a YAML mapping",
+        )
+    return _daemon_spend_from_mapping(loaded)
 
 
 def would_skip_human_review(

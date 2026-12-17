@@ -407,11 +407,11 @@ approval: required  # Human review before execution
 
 Potential improvements:
 
-- [ ] Prompt caching to reduce input token costs
+- [x] Prompt caching to reduce input token costs (#36)
 - [ ] Batch API support for non-urgent tasks
 - [ ] Tool use / function calling
 - [ ] Multi-turn conversations (maintain context)
-- [ ] Cost budget enforcement (halt at threshold)
+- [x] Cost budget enforcement (halt at threshold) (#36 daemon `max_daily_cost_usd`)
 - [ ] Structured output validation
 - [ ] JSON mode for data extraction
 - [ ] Vision API for image tasks

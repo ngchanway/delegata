@@ -94,3 +94,10 @@ critic:
   mode: unreviewed
   max_daily_usd: 0.50
   timeout_seconds: 60
+
+# Optional fail-closed daemon spend cap for the UTC calendar day (midnight UTC).
+# Sums cost_usd from spend-bearing traces (kind run/clone_turn/critic/eval;
+# run spans are written by every run_task). null / omitted / false disables the
+# gate. A finite number (including 0) enables it; invalid values or a broken
+# rules.yaml fail closed (block daemon runs) rather than allowing unbounded spend.
+max_daily_cost_usd: null

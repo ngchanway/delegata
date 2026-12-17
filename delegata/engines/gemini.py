@@ -77,7 +77,7 @@ class GeminiEngine(BaseRetryEngine):
         *,
         api_key: str | None,
         model: str,
-        system: str,
+        system: str | list[dict[str, Any]],
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
         max_tokens: int,
@@ -85,7 +85,12 @@ class GeminiEngine(BaseRetryEngine):
         response_json: bool,
         request_timeout: float | None,
     ):
-        from .tool_loop import AssistantTurn, ToolCall, anthropic_tools_to_gemini
+        from .tool_loop import (
+            AssistantTurn,
+            ToolCall,
+            anthropic_tools_to_gemini,
+            flatten_system_prompt,
+        )
 
         http_kwargs: dict[str, Any] = {}
         if request_timeout is not None:
@@ -99,7 +104,8 @@ class GeminiEngine(BaseRetryEngine):
         config_kwargs: dict[str, Any] = {
             "temperature": 0.7 if temperature is None else temperature,
             "max_output_tokens": max_tokens,
-            "system_instruction": system,
+            # Flatten Anthropic cache blocks; Gemini has no cache_control.
+            "system_instruction": flatten_system_prompt(system),
         }
         if response_json and not tools:
             config_kwargs["response_mime_type"] = "application/json"
@@ -182,7 +188,7 @@ class GeminiEngine(BaseRetryEngine):
         self,
         *,
         model: str,
-        system: str,
+        system: str | list[dict[str, Any]],
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
         max_tokens: int = 8192,
@@ -192,8 +198,10 @@ class GeminiEngine(BaseRetryEngine):
     ):
         """One tool-calling turn for the clone lead agent (Gemini function calling).
 
-        Blocking SDK I/O runs in a worker thread so ``asyncio.wait_for`` can
-        enforce critic timeouts. ``request_timeout`` sets the HTTP timeout.
+        ``system`` may be a plain string or Anthropic-shaped content blocks
+        (flattened; ``cache_control`` is ignored). Blocking SDK I/O runs in a
+        worker thread so ``asyncio.wait_for`` can enforce critic timeouts.
+        ``request_timeout`` sets the HTTP timeout.
         """
         api_key = self.resolve_api_key()
         resolved = self._resolve_model(model)

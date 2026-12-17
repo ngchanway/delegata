@@ -117,6 +117,9 @@ def _line(event: notify.Event, task: TaskFile | None) -> str:
     if event.kind == notify.KIND_RUN_FAILED:
         reason = f"\n  {event.detail}" if event.detail else ""
         return f"Run failed: {event.task_id}{title}{reason}"
+    if event.kind == notify.KIND_DAILY_SPEND_CAP:
+        note = f"\n  {event.detail}" if event.detail else ""
+        return f"Daemon daily spend cap{title}{note}"
     return f"Alert not delivered: {event.detail}"
 
 

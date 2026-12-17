@@ -172,6 +172,33 @@ def test_system_prompt_mentions_effort(tmp_paths):
     assert "acceptance" in prompt.lower()
 
 
+@pytest.mark.asyncio
+async def test_clone_turn_passes_cache_control_for_claude(tmp_paths):
+    calls = []
+
+    async def complete_fn(**kwargs):
+        calls.append(kwargs)
+        return AssistantTurn(
+            text="Done.",
+            tokens_input=5,
+            tokens_output=2,
+            cache_creation_input_tokens=10,
+            cache_read_input_tokens=3,
+            raw_content=[{"type": "text", "text": "Done."}],
+        )
+
+    session = new_session("claude", "composer-2")
+    text = await run_clone_turn(
+        session, "hi", complete_fn=complete_fn, ask_user=lambda q: "n"
+    )
+    assert text == "Done."
+    assert isinstance(calls[0]["system"], list)
+    assert calls[0]["system"][0]["cache_control"]["type"] == "ephemeral"
+    assert calls[0]["tools"][-1]["cache_control"]["type"] == "ephemeral"
+    # Session cost should include cache pricing, not just bare input/output.
+    assert session.cost_usd > 0
+
+
 def test_select_clone_backend_requires_keys():
     from delegata.clone import select_clone_backend
 
