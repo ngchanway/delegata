@@ -8,6 +8,7 @@ from .eval import (
     apply_critic_outcome,
     evaluate_run,
     make_critic_complete_fn,
+    release_grading_if_held,
     resolve_critic_spec,
 )
 from .markdown import _as_list, write_task_file
@@ -207,44 +208,58 @@ async def _run_with_eval(
         if not task:
             return payload
 
-        verdict = await evaluate_run(
-            task,
-            {
-                "status": result.status,
-                "summary": summary,
-                "message": result.message,
-                "files_changed": payload["files_changed"],
-            },
-            complete_fn=critic_complete_fn,
-            session_id=session_id,
-            skip_critic=skip_critic,
-            attempt=attempt + 1,
-            enforce_daily_cap=not skip_critic,
-        )
-        last_verdict = verdict
-        append_span(
-            Span(
+        try:
+            verdict = await evaluate_run(
+                task,
+                {
+                    "status": result.status,
+                    "summary": summary,
+                    "message": result.message,
+                    "files_changed": payload["files_changed"],
+                },
+                complete_fn=critic_complete_fn,
                 session_id=session_id,
-                span_id=new_span_id(),
-                kind="subagent",
-                name=task.frontmatter.agent,
-                status="ok"
-                if verdict.passed and result.status == "completed"
-                else "error",
-                error_class=verdict.error_class,
-                cost_usd=cost,
-                detail=(summary or "")[:500],
+                skip_critic=skip_critic,
+                attempt=attempt + 1,
+                enforce_daily_cap=not skip_critic,
             )
-        )
+            last_verdict = verdict
+            append_span(
+                Span(
+                    session_id=session_id,
+                    span_id=new_span_id(),
+                    kind="subagent",
+                    name=task.frontmatter.agent,
+                    status="ok"
+                    if verdict.passed and result.status == "completed"
+                    else "error",
+                    error_class=verdict.error_class,
+                    cost_usd=cost,
+                    detail=(summary or "")[:500],
+                )
+            )
 
-        if (
-            not skip_critic
-            and result.status == "completed"
-            and verdict.layer == "critic"
-            and verdict.skipped_reason != "already_grading"
-        ):
-            task = find_task_by_id(task_id) or task
-            apply_critic_outcome(task, verdict)
+            if (
+                not skip_critic
+                and result.status == "completed"
+                and verdict.layer == "critic"
+                and verdict.skipped_reason != "already_grading"
+            ):
+                task = find_task_by_id(task_id) or task
+                apply_critic_outcome(task, verdict)
+        except BaseException as exc:
+            release_grading_if_held(
+                task_id,
+                reason=f"spawn critic interrupted: {type(exc).__name__}: {exc}",
+            )
+            raise
+        finally:
+            # Safe no-op unless still review+grading (cancel, apply lock miss, etc.).
+            if not skip_critic and result.status == "completed":
+                release_grading_if_held(
+                    task_id,
+                    reason="spawn critic outcome not persisted",
+                )
 
         if verdict.passed and result.status == "completed":
             payload["confidence"] = float(verdict.scores.get("overall", 1.0) or 1.0)

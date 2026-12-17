@@ -18,7 +18,9 @@ for the 0.x line. The version is the `version` field in `pyproject.toml`.
   integrations are deferred while `critic_verdict` is `pending`; daemon passes
   empty summaries through to Layer A and isolates per-task critic errors;
   `reject_task` / `reopen_task` clear stale `critic_verdict`; score parsing
-  rejects bool/NaN/±inf.
+  rejects bool/NaN/±inf. Interrupted or failed critic calls after a `grading`
+  claim reset to `unavailable` (never stuck); the daemon reclaims stale
+  `grading` claims older than `max(2 * timeout_seconds, 120)`.
 
 ### Added
 

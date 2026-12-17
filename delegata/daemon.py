@@ -22,13 +22,21 @@ from .eval import (
     apply_critic_outcome,
     claim_for_critic,
     evaluate_run,
+    is_grading_claim_stale,
     make_critic_complete_fn,
+    release_grading_if_held,
+    reset_stale_grading_to_pending,
     resolve_critic_spec,
 )
 from .markdown import write_task_file
 from .notify import one_line, record_run_failed, scan_approvals
 from .paths import PATHS
-from .policy import layer_b_required, matches_auto_done, needs_approval_before_run
+from .policy import (
+    critic_policy,
+    layer_b_required,
+    matches_auto_done,
+    needs_approval_before_run,
+)
 from .run import RunResult, run_task
 from .runlogs import latest_run_log
 from .tasks import find_task_by_id, list_work_tasks
@@ -101,12 +109,12 @@ def count_failures(
 
 
 def pid_file_path():
-    return PATHS.ensure("logs") / PID_FILE_NAME
+    return PATHS.work / PID_FILE_NAME
 
 
 def parse_interval(text: str) -> float:
-    """Parse an interval like ``30s``, ``5m``, ``1h`` into seconds."""
-    match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([smh]?)\s*", text, re.IGNORECASE)
+    """Parse '30s', '5m', '1h', or a plain number of seconds."""
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)([smh]?)", text.strip())
     if not match:
         raise ValueError(f"Invalid interval: {text!r} (use e.g. 30s, 5m, 1h)")
     value = float(match.group(1))
@@ -162,8 +170,10 @@ async def apply_pending_critics(task_ids: list[str] | None = None) -> int:
 
     Returns the number of tasks whose critic outcome was applied. Failures and
     ``critic_unavailable`` leave the task in ``review`` (never auto-done).
-    Skips tasks already claimed (``grading``) or locked by a live spawn.
+    Skips fresh ``grading`` claims held by a live spawn; reclaims stale ones
+    whose task-file mtime is older than ``max(2 * timeout_seconds, 120)``.
     """
+    timeout_seconds = critic_policy().timeout_seconds
     targets = []
     wanted = set(task_ids) if task_ids is not None else None
     for task in list_work_tasks():
@@ -171,7 +181,18 @@ async def apply_pending_critics(task_ids: list[str] | None = None) -> int:
             continue
         if task.frontmatter.status != "review":
             continue
-        if task.frontmatter.critic_verdict != "pending":
+        verdict = task.frontmatter.critic_verdict
+        if verdict == "grading" and is_grading_claim_stale(
+            task, timeout_seconds=timeout_seconds
+        ):
+            reset = reset_stale_grading_to_pending(
+                task.frontmatter.id, timeout_seconds=timeout_seconds
+            )
+            if reset is None:
+                continue
+            task = reset
+            verdict = task.frontmatter.critic_verdict
+        if verdict != "pending":
             continue
         runtime = _task_runtime(task)
         complexity = assess_task_complexity(task)
@@ -193,6 +214,7 @@ async def apply_pending_critics(task_ids: list[str] | None = None) -> int:
     applied = 0
     for task in targets:
         claimed = None
+        persisted = False
         try:
             claimed = claim_for_critic(task.frontmatter.id)
             if claimed is None:
@@ -215,30 +237,51 @@ async def apply_pending_critics(task_ids: list[str] | None = None) -> int:
                 )
 
             # Pass the real (possibly empty) summary so Layer A can fail closed.
-            verdict = await evaluate_run(
-                claimed,
-                {
-                    "status": "completed",
-                    "summary": summary,
-                    "files_changed": files_changed,
-                },
-                complete_fn=complete_fn,
-                session_id=f"daemon-critic-{claimed.frontmatter.id}",
-                skip_critic=False,
-                enforce_daily_cap=True,
-                already_claimed=True,
-            )
-            apply_critic_outcome(claimed, verdict)
-            applied += 1
-            print(
-                f"[daemon] critic → {claimed.frontmatter.id} "
-                f"({'pass' if verdict.passed else verdict.error_class or 'fail'})"
-            )
-        except Exception as exc:  # noqa: BLE001 — isolate per-task failures
+            try:
+                verdict = await evaluate_run(
+                    claimed,
+                    {
+                        "status": "completed",
+                        "summary": summary,
+                        "files_changed": files_changed,
+                    },
+                    complete_fn=complete_fn,
+                    session_id=f"daemon-critic-{claimed.frontmatter.id}",
+                    skip_critic=False,
+                    enforce_daily_cap=True,
+                    already_claimed=True,
+                )
+                apply_critic_outcome(claimed, verdict)
+                persisted = True
+                applied += 1
+                print(
+                    f"[daemon] critic → {claimed.frontmatter.id} "
+                    f"({'pass' if verdict.passed else verdict.error_class or 'fail'})"
+                )
+            except BaseException as exc:
+                # CancelledError must propagate after we release the claim.
+                release_grading_if_held(
+                    claimed.frontmatter.id,
+                    reason=f"daemon critic interrupted: {type(exc).__name__}: {exc}",
+                )
+                if isinstance(exc, Exception):
+                    print(f"[daemon] critic error for {task.frontmatter.id}: {exc}")
+                    target = find_task_by_id(task.frontmatter.id) or claimed
+                    _mark_critic_unavailable(target, f"daemon critic error: {exc}")
+                    applied += 1
+                    continue
+                raise
+        except Exception as exc:  # noqa: BLE001 — isolate claim/setup failures
             print(f"[daemon] critic error for {task.frontmatter.id}: {exc}")
             target = claimed or find_task_by_id(task.frontmatter.id) or task
             _mark_critic_unavailable(target, f"daemon critic error: {exc}")
             applied += 1
+        finally:
+            if claimed is not None and not persisted:
+                release_grading_if_held(
+                    claimed.frontmatter.id,
+                    reason="daemon critic outcome not persisted",
+                )
     return applied
 
 

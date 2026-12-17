@@ -18,7 +18,9 @@ from delegata.eval import (
     EvalVerdict,
     apply_critic_outcome,
     claim_for_critic,
+    evaluate_run,
     evaluate_with_critic,
+    grading_stale_after_seconds,
     load_daily_critic_spend,
     parse_critic_json,
     record_daily_critic_spend,
@@ -1035,3 +1037,150 @@ async def test_claim_prevents_double_grade(tmp_paths):
     assert first is not None
     assert first.frontmatter.critic_verdict == "grading"
     assert second is None
+
+
+@pytest.mark.asyncio
+async def test_evaluate_run_releases_grading_on_oserror(tmp_paths):
+    """Ledger/OSError after claim must not leave the task stuck in grading."""
+    task = make_task(
+        task_id="task-oserror-grade",
+        status="review",
+        approval="auto",
+        critic_verdict="pending",
+        title="Fix typo in doc",
+        body="quick",
+        acceptance=["Has summary"],
+    )
+    path = PATHS.work / f"{task.frontmatter.id}.md"
+    write_task_file(path, task.frontmatter, task.body)
+
+    async def boom(*_args, **_kwargs):
+        raise OSError("ledger unavailable")
+
+    with (
+        patch("delegata.eval.evaluate_with_critic", side_effect=boom),
+        pytest.raises(OSError, match="ledger unavailable"),
+    ):
+        await evaluate_run(
+            task,
+            {"status": "completed", "summary": "A useful summary with sources."},
+            complete_fn=None,
+            session_id="oserror-grade",
+            enforce_daily_cap=False,
+        )
+
+    refreshed = require(find_task_by_id("task-oserror-grade"))
+    assert refreshed.frontmatter.status == "review"
+    assert refreshed.frontmatter.critic_verdict == "unavailable"
+
+
+@pytest.mark.asyncio
+async def test_evaluate_run_releases_grading_on_cancel(tmp_paths):
+    """Cancellation after claim must reset grading → unavailable."""
+    task = make_task(
+        task_id="task-cancel-grade",
+        status="review",
+        approval="auto",
+        critic_verdict="pending",
+        title="Fix typo in doc",
+        body="quick",
+        acceptance=["Has summary"],
+    )
+    write_task_file(
+        PATHS.work / f"{task.frontmatter.id}.md", task.frontmatter, task.body
+    )
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow(*_args, **_kwargs):
+        started.set()
+        await release.wait()
+        raise AssertionError("should have been cancelled")
+
+    with patch("delegata.eval.evaluate_with_critic", side_effect=slow):
+        graded = asyncio.create_task(
+            evaluate_run(
+                task,
+                {"status": "completed", "summary": "A useful summary with sources."},
+                complete_fn=None,
+                session_id="cancel-grade",
+                enforce_daily_cap=False,
+            )
+        )
+        await asyncio.wait_for(started.wait(), timeout=1.0)
+        mid = require(find_task_by_id("task-cancel-grade"))
+        assert mid.frontmatter.critic_verdict == "grading"
+        graded.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await graded
+
+    refreshed = require(find_task_by_id("task-cancel-grade"))
+    assert refreshed.frontmatter.status == "review"
+    assert refreshed.frontmatter.critic_verdict == "unavailable"
+    release.set()
+
+
+@pytest.mark.asyncio
+async def test_daemon_reclaims_stale_grading(tmp_paths, sample_agent):
+    import os
+
+    from delegata.run import write_run_log
+
+    _write_rules(
+        tmp_paths,
+        "critic:\n  mode: unreviewed\n  max_daily_usd: 1.0\n  timeout_seconds: 30\n",
+    )
+    task = make_task(
+        task_id="task-stale-grade",
+        status="review",
+        approval="auto",
+        title="Fix typo in doc",
+        body="quick",
+        critic_verdict="grading",
+        acceptance=["Has summary"],
+    )
+    path = PATHS.work / f"{task.frontmatter.id}.md"
+    write_task_file(path, task.frontmatter, task.body)
+    write_run_log(
+        task,
+        {
+            "status": "completed",
+            "summary": "A useful summary with sources.",
+            "error": None,
+            "runId": "stale-grade-run",
+            "agentId": "daemon",
+            "engine": "gemini",
+            "files_changed": [],
+            "tokens_input": 1,
+            "tokens_output": 1,
+            "tokens_total": 2,
+            "cost_usd": 0.0,
+            "model": "m",
+        },
+    )
+    # Older than max(2 * 30, 120) = 120s so a hard kill is recoverable.
+    stale_mtime = time.time() - grading_stale_after_seconds(30) - 5
+    os.utime(path, (stale_mtime, stale_mtime))
+
+    # Fresh grading must not be reclaimed yet.
+    fresh = make_task(
+        task_id="task-fresh-grade",
+        status="review",
+        approval="auto",
+        title="Fix typo in readme",
+        body="quick",
+        critic_verdict="grading",
+        acceptance=["Has summary"],
+    )
+    write_task_file(
+        PATHS.work / f"{fresh.frontmatter.id}.md", fresh.frontmatter, fresh.body
+    )
+
+    applied = await apply_pending_critics(["task-stale-grade", "task-fresh-grade"])
+    assert applied == 1
+    stale = require(find_task_by_id("task-stale-grade"))
+    assert stale.frontmatter.status == "review"
+    assert stale.frontmatter.critic_verdict == "unavailable"
+    still_fresh = require(find_task_by_id("task-fresh-grade"))
+    assert still_fresh.frontmatter.critic_verdict == "grading"

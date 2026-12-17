@@ -888,6 +888,104 @@ async def evaluate_with_critic(
     return verdict
 
 
+def grading_stale_after_seconds(timeout_seconds: float | None = None) -> float:
+    """Age after which a ``grading`` claim is considered abandoned."""
+    from .policy import critic_policy
+
+    timeout = (
+        float(timeout_seconds)
+        if timeout_seconds is not None
+        else critic_policy().timeout_seconds
+    )
+    return max(2.0 * timeout, 120.0)
+
+
+def is_grading_claim_stale(
+    task: TaskFile,
+    *,
+    now: float | None = None,
+    timeout_seconds: float | None = None,
+) -> bool:
+    """True when a ``grading`` task file mtime is older than the reclaim threshold."""
+    if task.frontmatter.critic_verdict != "grading":
+        return False
+    try:
+        mtime = Path(task.path).stat().st_mtime
+    except OSError:
+        return False
+    age = (time.time() if now is None else now) - mtime
+    return age >= grading_stale_after_seconds(timeout_seconds)
+
+
+def release_grading_if_held(task_id: str, *, reason: str) -> bool:
+    """If the task is still ``review`` + ``grading``, set ``unavailable``.
+
+    Used when a critic call is cancelled, the spend ledger blows up, or
+    ``apply_critic_outcome`` fails to persist — so tasks never stick in
+    ``grading`` forever. Returns True when a release write happened.
+    """
+    from .locks import task_lock
+    from .markdown import read_task_file, write_task_file
+    from .tasks import find_task_by_id
+
+    with task_lock(task_id) as acquired:
+        if not acquired:
+            return False
+        task = find_task_by_id(task_id)
+        if task is None:
+            return False
+        try:
+            current = read_task_file(task.path)
+        except (OSError, FileNotFoundError):
+            return False
+        if current.frontmatter.status != "review":
+            return False
+        if current.frontmatter.critic_verdict != "grading":
+            return False
+        current.frontmatter.critic_verdict = "unavailable"
+        current.frontmatter.last_error = (reason or CRITIC_UNAVAILABLE)[:500]
+        write_task_file(current.path, current.frontmatter, current.body)
+        return True
+
+
+def reset_stale_grading_to_pending(
+    task_id: str,
+    *,
+    timeout_seconds: float | None = None,
+    now: float | None = None,
+) -> TaskFile | None:
+    """If ``grading`` is stale, reset to ``pending`` so it can be reclaimed.
+
+    Returns the refreshed task when reset, else ``None``.
+    """
+    from .locks import task_lock
+    from .markdown import read_task_file, write_task_file
+    from .tasks import find_task_by_id
+
+    with task_lock(task_id) as acquired:
+        if not acquired:
+            return None
+        task = find_task_by_id(task_id)
+        if task is None:
+            return None
+        try:
+            current = read_task_file(task.path)
+        except (OSError, FileNotFoundError):
+            return None
+        if current.frontmatter.status != "review":
+            return None
+        if current.frontmatter.critic_verdict != "grading":
+            return None
+        if not is_grading_claim_stale(
+            current, now=now, timeout_seconds=timeout_seconds
+        ):
+            return None
+        current.frontmatter.critic_verdict = "pending"
+        current.frontmatter.last_error = None
+        write_task_file(current.path, current.frontmatter, current.body)
+        return current
+
+
 async def evaluate_run(
     task: TaskFile,
     result: dict[str, Any],
@@ -919,6 +1017,7 @@ async def evaluate_run(
     # pending → grading under the task lock. Callers that already claimed
     # (daemon) pass ``already_claimed=True``. Tests / offline paths that never
     # set critic_verdict skip the claim and proceed.
+    we_own_claim = bool(already_claimed)
     if not already_claimed and task.frontmatter.status == "review":
         if task.frontmatter.critic_verdict == "grading":
             return _unavailable_verdict(
@@ -933,15 +1032,25 @@ async def evaluate_run(
                     skipped_reason="already_grading",
                 )
             task = claimed
-    # Only call critic when Layer A passed
-    return await evaluate_with_critic(
-        task,
-        result,
-        complete_fn=complete_fn,
-        session_id=session_id,
-        attempt=attempt,
-        enforce_daily_cap=enforce_daily_cap,
-    )
+            we_own_claim = True
+    # Only call critic when Layer A passed. On cancel / unexpected failure
+    # after claim, release grading so the task cannot stick forever.
+    try:
+        return await evaluate_with_critic(
+            task,
+            result,
+            complete_fn=complete_fn,
+            session_id=session_id,
+            attempt=attempt,
+            enforce_daily_cap=enforce_daily_cap,
+        )
+    except BaseException as exc:
+        if we_own_claim:
+            release_grading_if_held(
+                task.frontmatter.id,
+                reason=f"critic interrupted: {type(exc).__name__}: {exc}",
+            )
+        raise
 
 
 def critic_verdict_from_eval(verdict: EvalVerdict) -> CriticVerdict:
