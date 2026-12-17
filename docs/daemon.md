@@ -19,11 +19,12 @@ Optional fail-closed cap in `policies/rules.yaml`:
 max_daily_cost_usd: null   # disabled; set e.g. 5.0 to enable
 ```
 
-When set to a finite non-negative number, each daemon cycle sums `cost_usd` from `$DELEGATA_HOME/traces/*.jsonl` spans whose `started` timestamp falls on the **UTC calendar day** (midnight UTC → next midnight UTC; not the local timezone). If today's spend is at or above the cap, the daemon skips starting new task runs for that cycle, logs the reason, and queues a `daily_spend_cap` alert. Critic grading and auto-done sweeps still run.
+When set to a finite non-negative number, each daemon cycle sums `cost_usd` from spend-bearing spans in `$DELEGATA_HOME/traces/*.jsonl` whose `started` timestamp falls on the **UTC calendar day** (midnight UTC → next midnight UTC; not the local timezone). Counted kinds are `run` (written by every `run_task` via `write_run_log`), plus `clone_turn` / `critic` / `eval`. `subagent` and `tool` spans are excluded so a spawn that wraps the same run is not double-counted. With the cap enabled the daemon runs candidates **one at a time** and re-checks before each start, so a batch cannot blow past the limit. When today's spend is at or above the cap, further task starts are skipped, the reason is logged, and a `daily_spend_cap` alert is queued. Critic grading and auto-done sweeps still run.
 
 Fail-closed behaviour:
 
 - Invalid / negative / non-finite `max_daily_cost_usd` → `delegata policy validate` fails, and the daemon blocks new runs at runtime (does not treat bad config as “unlimited”).
+- `policies/rules.yaml` exists but is unreadable or not valid YAML → daemon blocks new runs (does not fall back to defaults that would disable the cap).
 - Unreadable or corrupt trace JSONL (including a bad `cost_usd`) → block new runs rather than treating spend as $0.
 - `null` / omitted / `false` → cap disabled.
 

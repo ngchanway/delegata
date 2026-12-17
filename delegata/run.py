@@ -28,6 +28,7 @@ from .paths import PATHS
 from .policy import layer_b_required, status_after_success, task_blocked_by_policy
 from .prompt import build_prompt, load_project_context
 from .tasks import find_next_queued_task, find_task_by_id, list_work_tasks
+from .traces import Span, append_span, new_span_id
 from .types import AgentProfile, TaskFile
 
 
@@ -104,6 +105,14 @@ def write_run_log(
 ) -> Path:
     filename = f"{task.frontmatter.id}-{timestamp()}.md"
     log_path = PATHS.ensure("runs") / filename
+    created = datetime.datetime.now(tz=datetime.UTC).isoformat()
+    cost_usd = float(data.get("cost_usd") or 0.0)
+    tokens_input = int(data.get("tokens_input") or 0)
+    tokens_output = int(data.get("tokens_output") or 0)
+    status = str(data.get("status") or "unknown")
+    run_id = str(data.get("runId") or "n/a")
+    engine = str(data.get("engine") or "n/a")
+    model = str(data.get("model") or "n/a")
 
     error_section = ""
     error = data.get("error")
@@ -114,9 +123,9 @@ def write_run_log(
     if data.get("tokens_total"):
         metrics_section = f"""## Metrics
 
-- **Model:** {data.get("model", "n/a")}
-- **Tokens:** {data.get("tokens_input", 0):,} input + {data.get("tokens_output", 0):,} output = {data.get("tokens_total", 0):,} total
-- **Cost:** ${data.get("cost_usd", 0.0):.4f} USD
+- **Model:** {model}
+- **Tokens:** {tokens_input:,} input + {tokens_output:,} output = {data.get("tokens_total", 0):,} total
+- **Cost:** ${cost_usd:.4f} USD
 
 """
 
@@ -138,16 +147,16 @@ def write_run_log(
 
     content = f"""---
 task_id: {task.frontmatter.id}
-run_id: {data.get("runId", "n/a")}
+run_id: {run_id}
 agent_id: {data.get("agentId", "n/a")}
-engine: {data.get("engine", "n/a")}
-status: {data.get("status", "unknown")}
-created: {datetime.datetime.now(tz=datetime.UTC).isoformat()}
-tokens_input: {data.get("tokens_input", 0)}
-tokens_output: {data.get("tokens_output", 0)}
+engine: {engine}
+status: {status}
+created: {created}
+tokens_input: {tokens_input}
+tokens_output: {tokens_output}
 tokens_total: {data.get("tokens_total", 0)}
-cost_usd: {data.get("cost_usd", 0.0)}
-model: {data.get("model", "n/a")}
+cost_usd: {cost_usd}
+model: {model}
 {extra_frontmatter}---
 
 # Run: {task.frontmatter.title}
@@ -159,6 +168,35 @@ model: {data.get("model", "n/a")}
 {files_changed_section}{error_section}
 """
     log_path.write_text(content, encoding="utf-8")
+    # Record spend into traces so daemon max_daily_cost_usd sees run_task costs.
+    # Kind ``run`` is the authoritative task-run spend row; ``subagent`` spans that
+    # wrap the same run keep cost for observability but are excluded from the sum.
+    try:
+        append_span(
+            Span(
+                session_id=f"run-{task.frontmatter.id}",
+                span_id=new_span_id(),
+                kind="run",
+                name=task.frontmatter.id,
+                status="ok" if status == "completed" else "error",
+                started=created,
+                duration_ms=int(duration_ms or 0),
+                tokens_input=tokens_input,
+                tokens_output=tokens_output,
+                cost_usd=cost_usd,
+                detail=(str(data.get("summary") or data.get("error") or ""))[:500],
+                extra={
+                    "task_id": task.frontmatter.id,
+                    "run_id": run_id,
+                    "engine": engine,
+                    "model": model,
+                },
+            )
+        )
+    except OSError:
+        # Never fail a run because the spend span could not be written; the run
+        # log remains the source of truth on disk.
+        pass
     return log_path
 
 

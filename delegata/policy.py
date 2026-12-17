@@ -115,12 +115,14 @@ class DaemonSpendPolicy:
     """Daemon daily spend cap from ``policies/rules.yaml``.
 
     ``max_daily_cost_usd`` is ``None`` when the cap is disabled. ``invalid`` is
-    True when a value was present but not a finite non-negative number — callers
-    must fail closed (block daemon runs) rather than treat that as disabled.
+    True when a value was present but not a finite non-negative number, or when
+    ``rules.yaml`` exists but cannot be read/parsed — callers must fail closed
+    (block daemon runs) rather than treat that as disabled.
     """
 
     max_daily_cost_usd: float | None
     invalid: bool = False
+    reason: str = ""
 
 
 @dataclass(frozen=True)
@@ -414,26 +416,73 @@ def critic_policy(rules: dict[str, Any] | None = None) -> CriticPolicy:
     )
 
 
-def daemon_spend_policy(rules: dict[str, Any] | None = None) -> DaemonSpendPolicy:
-    """Daemon ``max_daily_cost_usd`` from policy.
-
-    Omitted / null / false → disabled (``max_daily_cost_usd=None``,
-    ``invalid=False``). A finite non-negative number enables the cap. Any other
-    value sets ``invalid=True`` so the daemon can fail closed.
-    """
-    loaded = rules if rules is not None else load_policy_rules()
-    if not isinstance(loaded, dict):
-        return DaemonSpendPolicy(max_daily_cost_usd=None, invalid=False)
+def _daemon_spend_from_mapping(loaded: dict[str, Any]) -> DaemonSpendPolicy:
     if "max_daily_cost_usd" not in loaded:
         return DaemonSpendPolicy(max_daily_cost_usd=None, invalid=False)
     raw = loaded.get("max_daily_cost_usd")
     if raw is None or raw is False:
         return DaemonSpendPolicy(max_daily_cost_usd=None, invalid=False)
     if isinstance(raw, bool):
-        return DaemonSpendPolicy(max_daily_cost_usd=None, invalid=True)
+        return DaemonSpendPolicy(
+            max_daily_cost_usd=None,
+            invalid=True,
+            reason="max_daily_cost_usd must be a finite non-negative number or null",
+        )
     if not isinstance(raw, (int, float)) or not math.isfinite(raw) or raw < 0:
-        return DaemonSpendPolicy(max_daily_cost_usd=None, invalid=True)
+        return DaemonSpendPolicy(
+            max_daily_cost_usd=None,
+            invalid=True,
+            reason="max_daily_cost_usd must be a finite non-negative number or null",
+        )
     return DaemonSpendPolicy(max_daily_cost_usd=float(raw), invalid=False)
+
+
+def daemon_spend_policy(rules: dict[str, Any] | None = None) -> DaemonSpendPolicy:
+    """Daemon ``max_daily_cost_usd`` from policy.
+
+    Omitted / null / false → disabled (``max_daily_cost_usd=None``,
+    ``invalid=False``). A finite non-negative number enables the cap. Any other
+    value sets ``invalid=True`` so the daemon can fail closed.
+
+    When ``rules`` is omitted and ``policies/rules.yaml`` exists but is
+    unreadable or not valid YAML, returns ``invalid=True`` (fail closed) rather
+    than falling back to ``DEFAULT_RULES`` and silently disabling the cap.
+    """
+    if rules is not None:
+        if not isinstance(rules, dict):
+            return DaemonSpendPolicy(
+                max_daily_cost_usd=None,
+                invalid=True,
+                reason="policy rules must be a mapping",
+            )
+        return _daemon_spend_from_mapping(rules)
+
+    rules_path = PATHS.resolve_layered("policies", "rules.yaml")
+    if not rules_path.exists():
+        return _daemon_spend_from_mapping(DEFAULT_RULES)
+    try:
+        text = rules_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        return DaemonSpendPolicy(
+            max_daily_cost_usd=None,
+            invalid=True,
+            reason=f"cannot read rules.yaml: {exc}",
+        )
+    try:
+        loaded = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        return DaemonSpendPolicy(
+            max_daily_cost_usd=None,
+            invalid=True,
+            reason=f"rules.yaml is not valid YAML: {exc}",
+        )
+    if not isinstance(loaded, dict):
+        return DaemonSpendPolicy(
+            max_daily_cost_usd=None,
+            invalid=True,
+            reason="rules.yaml must be a YAML mapping",
+        )
+    return _daemon_spend_from_mapping(loaded)
 
 
 def would_skip_human_review(

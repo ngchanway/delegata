@@ -81,7 +81,8 @@ def check_daily_spend_cap(
     spend_policy = policy if policy is not None else daemon_spend_policy()
     key = day or utc_day()
     if spend_policy.invalid:
-        reason = "max_daily_cost_usd is invalid; daemon runs blocked (fail closed)"
+        detail = spend_policy.reason or "max_daily_cost_usd is invalid"
+        reason = f"{detail}; daemon runs blocked (fail closed)"
         return DailySpendGate(
             allowed=False, reason=reason, spent_usd=0.0, cap_usd=None, day=key
         )
@@ -444,7 +445,8 @@ class Daemon:
         try:
             while not self._stop_event.is_set():
                 scan_approvals()
-                spend_gate = check_daily_spend_cap()
+                spend_policy = daemon_spend_policy()
+                spend_gate = check_daily_spend_cap(policy=spend_policy)
                 batch: list[TaskFile] = []
                 failed = 0
                 if not spend_gate.allowed:
@@ -455,8 +457,10 @@ class Daemon:
                     )
                     _alert_daily_spend_cap(spend_gate)
                 else:
-                    batch = runnable_queued_tasks(self.max_concurrent)
-                    if batch:
+                    candidates = runnable_queued_tasks(self.max_concurrent)
+                    cap_enabled = spend_policy.max_daily_cost_usd is not None
+                    if candidates and not cap_enabled:
+                        batch = candidates
                         print(
                             f"[daemon] running {len(batch)} task(s): "
                             + ", ".join(t.frontmatter.id for t in batch)
@@ -467,6 +471,32 @@ class Daemon:
                         )
                         failed = count_failures(batch, list(results))
                         await apply_pending_critics([t.frontmatter.id for t in batch])
+                    elif candidates:
+                        # Cap enabled: one-by-one with a re-check before each
+                        # start so a batch cannot blow past max_daily_cost_usd.
+                        results_list: list[RunResult | BaseException] = []
+                        for task in candidates:
+                            gate = check_daily_spend_cap(policy=spend_policy)
+                            if not gate.allowed:
+                                print(f"[daemon] spend cap: {gate.reason}")
+                                append_daemon_log(
+                                    f"{datetime.datetime.now().isoformat(timespec='seconds')} "
+                                    f"spend_cap blocked: {gate.reason}"
+                                )
+                                _alert_daily_spend_cap(gate)
+                                break
+                            print(f"[daemon] running 1 task: {task.frontmatter.id}")
+                            try:
+                                result = await run_task(task.frontmatter.id)
+                            except BaseException as exc:  # noqa: BLE001
+                                result = exc
+                            batch.append(task)
+                            results_list.append(result)
+                        if batch:
+                            failed = count_failures(batch, results_list)
+                            await apply_pending_critics(
+                                [t.frontmatter.id for t in batch]
+                            )
 
                 # Also grade any leftover pending critics (e.g. prior cycle).
                 # Spend-cap blocks new runs only; critic grading may still settle.

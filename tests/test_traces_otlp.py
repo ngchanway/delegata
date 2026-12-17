@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import pytest
 from click.testing import CliRunner
 from delegata.cli.commands.evalcmd import traces as traces_group
 from delegata.traces import (
@@ -96,8 +97,8 @@ def test_otlp_redacts_secret_extra_keys(tmp_paths):
     span = Span(
         session_id="sess-sec",
         span_id="s1",
-        kind="tool",
-        name="list_tasks",
+        kind="clone_turn",
+        name="user_turn",
         started="2026-06-01T12:00:00+00:00",
         detail="Authorization: Bearer sk-secret-value-here",
         extra={
@@ -113,6 +114,64 @@ def test_otlp_redacts_secret_extra_keys(tmp_paths):
     assert "sk-secret-value-here" not in blob
     assert "[redacted]" in attrs.get("delegata.detail", "") or "Bearer" not in blob
     assert attrs["gen_ai.request.model"] == "claude-sonnet-5-5"
+
+
+def test_otlp_scrubs_secret_values_under_innocent_extra_keys(tmp_paths):
+    span = Span(
+        session_id="sess-note",
+        span_id="n1",
+        kind="clone_turn",
+        name="user_turn",
+        started="2026-06-01T12:00:00+00:00",
+        extra={
+            "note": "token sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWX",
+            "engine": "claude",
+            "model": "claude-sonnet-5-5",
+        },
+    )
+    otlp = span_to_otlp(span)
+    blob = json.dumps(otlp)
+    assert "sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWX" not in blob
+    assert "[redacted]" in blob
+
+
+def test_otlp_tool_span_is_internal_without_usage(tmp_paths):
+    span = Span(
+        session_id="sess-tool",
+        span_id="t1",
+        kind="tool",
+        name="list_tasks",
+        started="2026-06-01T12:00:00+00:00",
+        tokens_input=100,
+        tokens_output=20,
+        cache_creation_input_tokens=50,
+        cache_read_input_tokens=10,
+        extra={"engine": "claude", "model": "claude-sonnet-5-5"},
+    )
+    otlp = span_to_otlp(span)
+    attrs = _attrs(otlp)
+    assert otlp["kind"] == 1  # SPAN_KIND_INTERNAL
+    assert otlp["name"] == "execute_tool list_tasks"
+    assert attrs["gen_ai.operation.name"] == "execute_tool"
+    assert attrs["gen_ai.tool.name"] == "list_tasks"
+    assert "gen_ai.usage.input_tokens" not in attrs
+    assert "gen_ai.usage.output_tokens" not in attrs
+    assert "gen_ai.usage.cache_creation.input_tokens" not in attrs
+    assert "gen_ai.usage.cache_read.input_tokens" not in attrs
+    assert "gen_ai.request.model" not in attrs
+
+
+def test_otlp_tool_span_without_name(tmp_paths):
+    span = Span(
+        session_id="sess-tool2",
+        span_id="t2",
+        kind="tool",
+        name="",
+        started="2026-06-01T12:00:00+00:00",
+    )
+    otlp = span_to_otlp(span)
+    assert otlp["name"] == "execute_tool"
+    assert otlp["kind"] == 1
 
 
 def test_list_spans_loads_legacy_rows_without_cache_fields(tmp_paths):
@@ -194,3 +253,58 @@ def test_traces_export_requires_otlp_flag(tmp_paths):
     runner = CliRunner()
     result = runner.invoke(traces_group, ["export"])
     assert result.exit_code != 0
+
+
+def test_traces_export_invalid_since_is_usage_error(tmp_paths):
+    runner = CliRunner()
+    result = runner.invoke(
+        traces_group, ["export", "--otlp-json", "--since", "not-a-date"]
+    )
+    assert result.exit_code != 0
+    assert "Invalid" in result.output or "invalid" in result.output
+    assert "Traceback" not in result.output
+
+
+def test_export_status_filter(tmp_paths):
+    append_span(
+        Span(
+            session_id="st",
+            span_id="1",
+            kind="eval",
+            name="ok",
+            status="ok",
+            started="2026-06-01T00:00:00+00:00",
+        )
+    )
+    append_span(
+        Span(
+            session_id="st",
+            span_id="2",
+            kind="eval",
+            name="bad",
+            status="error",
+            error_class="worker_error",
+            started="2026-06-01T00:00:00+00:00",
+        )
+    )
+    payload = export_otlp_json(session_id="st", status="error")
+    spans = payload["resourceSpans"][0]["scopeSpans"][0]["spans"]
+    assert len(spans) == 1
+    assert spans[0]["status"]["code"] == 2
+
+
+def test_parse_since_rejects_empty():
+    from delegata.traces import parse_since
+
+    with pytest.raises(ValueError, match="empty"):
+        parse_since("   ")
+
+
+def test_utc_day_and_naive_started(tmp_paths):
+    from delegata.traces import _parse_span_started, utc_day
+
+    assert utc_day(now=datetime(2026, 3, 4, 1, 2, 3, tzinfo=UTC)) == "2026-03-04"
+    naive = _parse_span_started("2026-03-04T12:00:00")
+    assert naive is not None
+    assert naive.tzinfo is not None
+    assert _parse_span_started("not-a-timestamp") is None

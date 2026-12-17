@@ -71,6 +71,12 @@ class DailySpendCorrupt(Exception):
     """Trace spend state is unreadable or malformed — fail closed."""
 
 
+# Kinds counted toward daemon ``max_daily_cost_usd``. ``run`` is written by
+# ``write_run_log`` for every ``run_task``. ``subagent`` / ``tool`` are excluded
+# so the same task run is not double-counted when a spawn also logs a span.
+DAILY_SPEND_KINDS = frozenset({"run", "clone_turn", "critic", "eval"})
+
+
 def traces_dir() -> Path:
     PATHS.traces.mkdir(parents=True, exist_ok=True)
     return PATHS.traces
@@ -241,7 +247,11 @@ def sum_daily_trace_spend_usd(
     day: str | None = None,
     now: datetime | None = None,
 ) -> float:
-    """Sum ``cost_usd`` from all spans whose ``started`` falls on the UTC day.
+    """Sum ``cost_usd`` from spend-bearing spans on the UTC calendar day.
+
+    Counts only ``DAILY_SPEND_KINDS`` (``run``, ``clone_turn``, ``critic``,
+    ``eval``) so ``run_task`` costs recorded via ``write_run_log`` are included
+    without double-counting ``subagent`` wraps of the same run.
 
     The day boundary is **UTC midnight** (not the local timezone). Raises
     ``DailySpendCorrupt`` when any JSONL line is unreadable or has a non-finite
@@ -288,6 +298,8 @@ def sum_daily_trace_spend_usd(
                 raise DailySpendCorrupt(
                     f"corrupt trace line {path.name}:{line_no}: {exc}"
                 ) from exc
+            if span.kind not in DAILY_SPEND_KINDS:
+                continue
             if _span_on_utc_day(span, key):
                 total = round(total + float(raw_cost), 6)
     return total
@@ -330,7 +342,7 @@ def _provider_for_span(span: Span) -> str | None:
 def _operation_for_span(span: Span) -> str:
     if span.kind == "tool":
         return "execute_tool"
-    if span.kind in {"clone_turn", "critic", "eval", "subagent"}:
+    if span.kind in {"clone_turn", "critic", "eval", "subagent", "run"}:
         return "chat"
     return span.kind or "chat"
 
@@ -361,10 +373,36 @@ def _safe_extra_attrs(extra: dict[str, Any]) -> list[dict[str, Any]]:
             continue
         if isinstance(value, (dict, list)):
             continue
+        if isinstance(value, str):
+            value = scrub(value)
         attr = _otlp_attr(f"delegata.extra.{key}", value)
         if attr is not None:
             attrs.append(attr)
     return attrs
+
+
+def parse_since(since: datetime | date | str) -> datetime:
+    """Parse a ``--since`` filter into a timezone-aware UTC datetime.
+
+    Accepts ``datetime``, ``date``, an ISO-8601 string, or a digit string meaning
+    "N days ago". Raises ``ValueError`` with a clear message on bad input.
+    """
+    if isinstance(since, datetime):
+        return since if since.tzinfo else since.replace(tzinfo=UTC)
+    if isinstance(since, date) and not isinstance(since, datetime):
+        return datetime(since.year, since.month, since.day, tzinfo=UTC)
+    raw = str(since).strip()
+    if not raw:
+        raise ValueError("empty --since value")
+    if raw.isdigit():
+        return datetime.now(tz=UTC) - timedelta(days=int(raw))
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError(
+            f"invalid --since {raw!r}; use ISO-8601 or N (days ago)"
+        ) from exc
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
 def span_to_otlp(span: Span) -> dict[str, Any]:
@@ -378,6 +416,7 @@ def span_to_otlp(span: Span) -> dict[str, Any]:
     output = max(0, int(span.tokens_output or 0))
 
     operation = _operation_for_span(span)
+    is_tool = span.kind == "tool" or operation == "execute_tool"
     provider = _provider_for_span(span)
     model = None
     if isinstance(span.extra, dict):
@@ -387,26 +426,47 @@ def span_to_otlp(span: Span) -> dict[str, Any]:
                 model = raw.strip()
                 break
 
-    name = f"{operation} {model}" if model else f"{operation} {span.name or span.kind}"
+    if is_tool:
+        tool_name = (span.name or "").strip()
+        name = f"execute_tool {tool_name}".strip() if tool_name else "execute_tool"
+        span_kind = 1  # SPAN_KIND_INTERNAL
+    else:
+        name = (
+            f"{operation} {model}" if model else f"{operation} {span.name or span.kind}"
+        )
+        span_kind = 3  # SPAN_KIND_CLIENT
     start_ns, end_ns = _span_start_end_nanos(span)
 
     attributes: list[dict[str, Any]] = []
-    for key, value in (
+    base_attrs: list[tuple[str, Any]] = [
         ("gen_ai.operation.name", operation),
         ("gen_ai.provider.name", provider),
         ("gen_ai.conversation.id", span.session_id or None),
-        ("gen_ai.request.model", model),
-        ("gen_ai.usage.input_tokens", total_input if total_input else None),
-        ("gen_ai.usage.output_tokens", output if output else None),
-        (
-            "gen_ai.usage.cache_creation.input_tokens",
-            cache_write if cache_write else None,
-        ),
-        ("gen_ai.usage.cache_read.input_tokens", cache_read if cache_read else None),
         ("delegata.span.kind", span.kind or None),
         ("delegata.span.name", span.name or None),
         ("delegata.cost_usd", span.cost_usd if span.cost_usd else None),
-    ):
+    ]
+    if is_tool:
+        tool_name = (span.name or "").strip() or None
+        base_attrs.append(("gen_ai.tool.name", tool_name))
+        # Do not emit gen_ai.usage.* on execute_tool — parent turn already has it.
+    else:
+        base_attrs.extend(
+            (
+                ("gen_ai.request.model", model),
+                ("gen_ai.usage.input_tokens", total_input if total_input else None),
+                ("gen_ai.usage.output_tokens", output if output else None),
+                (
+                    "gen_ai.usage.cache_creation.input_tokens",
+                    cache_write if cache_write else None,
+                ),
+                (
+                    "gen_ai.usage.cache_read.input_tokens",
+                    cache_read if cache_read else None,
+                ),
+            )
+        )
+    for key, value in base_attrs:
         attr = _otlp_attr(key, value)
         if attr is not None:
             attributes.append(attr)
@@ -440,7 +500,7 @@ def span_to_otlp(span: Span) -> dict[str, Any]:
         "traceId": trace_id,
         "spanId": span_id,
         "name": name.strip(),
-        "kind": 3,  # SPAN_KIND_CLIENT
+        "kind": span_kind,
         "startTimeUnixNano": start_ns,
         "endTimeUnixNano": end_ns,
         "attributes": attributes,
@@ -475,18 +535,7 @@ def export_otlp_json(
 
     since_dt: datetime | None = None
     if since is not None:
-        if isinstance(since, datetime):
-            since_dt = since if since.tzinfo else since.replace(tzinfo=UTC)
-        elif isinstance(since, date):
-            since_dt = datetime(since.year, since.month, since.day, tzinfo=UTC)
-        else:
-            raw = str(since).strip()
-            if raw.isdigit():
-                # Interpret as "N days ago" (matches improve --since).
-                since_dt = datetime.now(tz=UTC) - timedelta(days=int(raw))
-            else:
-                parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-                since_dt = parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+        since_dt = parse_since(since)
 
     filtered: list[Span] = []
     for span in spans:

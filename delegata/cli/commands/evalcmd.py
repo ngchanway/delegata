@@ -92,12 +92,15 @@ def traces_export(otlp_json, session_id, status_filter, since, task_id, output_p
     """Export traces (currently --otlp-json only; no collector/SDK dependency)"""
     if not otlp_json:
         raise click.UsageError("Specify --otlp-json (only export format today).")
-    payload = export_otlp_json(
-        session_id=session_id,
-        status=status_filter,
-        since=since,
-        task_id=task_id,
-    )
+    try:
+        payload = export_otlp_json(
+            session_id=session_id,
+            status=status_filter,
+            since=since,
+            task_id=task_id,
+        )
+    except ValueError as exc:
+        raise click.UsageError(str(exc)) from exc
     text = json.dumps(payload, indent=2) + "\n"
     if output_path is not None:
         output_path.parent.mkdir(parents=True, exist_ok=True)
