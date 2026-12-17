@@ -8,9 +8,15 @@ from typing import Any
 
 import yaml
 
-from .paths import REPO_ROOT, config_file, home_inside_repo, home_resolution
+from .paths import (
+    config_file,
+    defaults_root,
+    detect_checkout_root,
+    env_example_path,
+    home_inside_repo,
+    home_resolution,
+)
 
-EXAMPLE_ROOT = REPO_ROOT / "examples" / "home"
 PLACEHOLDER_REPO = "/path/to/delegata"
 
 CREATED_DIRS = (
@@ -38,8 +44,8 @@ This directory is personal state for Delegata. It is outside the git checkout.
 - `memory/`, `work/`, `inbox/`, `runs/`, `sessions/`, `traces/`, `drafts/`,
   `improvements/`, and `logs/` are yours alone.
 - `agents/`, `skills/`, `policies/`, `evals/`, and `projects/` override the
-  generic files shipped in the repository. A file with the same relative path
-  replaces the repo copy. Extra files are added.
+  generic files shipped with the package (or repository). A file with the same
+  relative path replaces the shipped copy. Extra files are added.
 - Do not commit this directory.
 
 Created by `delegata init`.
@@ -54,7 +60,8 @@ def init_home(
 ) -> Path:
     """Create home and copy shipped examples. Existing files are kept.
 
-    Raises ValueError when the target is inside the repository checkout.
+    Raises ValueError when the target is inside the repository checkout
+    (or the packaged defaults tree for a wheel install).
     """
     if home is None:
         target, _source = home_resolution()
@@ -108,10 +115,11 @@ def write_home_config(home: Path) -> Path:
 
 
 def _copy_examples(home: Path, *, force: bool) -> None:
-    if not EXAMPLE_ROOT.is_dir():
+    example_root = defaults_root() / "examples" / "home"
+    if not example_root.is_dir():
         return
-    for source in EXAMPLE_ROOT.rglob("*.example"):
-        rel = source.relative_to(EXAMPLE_ROOT)
+    for source in example_root.rglob("*.example"):
+        rel = source.relative_to(example_root)
         dest_rel = Path(str(rel)[: -len(".example")])
         dest = home / dest_rel
         if dest.exists() and not force:
@@ -124,10 +132,15 @@ def _copy_registry(home: Path, *, force: bool) -> None:
     dest = home / "projects" / "registry.yaml"
     if dest.exists() and not force:
         return
-    source = REPO_ROOT / "projects" / "registry.yaml"
+    source = defaults_root() / "projects" / "registry.yaml"
     if not source.is_file():
         return
-    text = source.read_text(encoding="utf-8").replace(PLACEHOLDER_REPO, str(REPO_ROOT))
+    text = source.read_text(encoding="utf-8")
+    # Only rewrite the placeholder when running from a source checkout.
+    # Wheel installs leave /path/to/delegata for the user to edit.
+    checkout = detect_checkout_root()
+    if checkout is not None:
+        text = text.replace(PLACEHOLDER_REPO, str(checkout))
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(text, encoding="utf-8")
 
@@ -136,7 +149,7 @@ def _copy_env_example(home: Path, *, force: bool) -> None:
     dest = home / ".env"
     if dest.exists() and not force:
         return
-    source = REPO_ROOT / ".env.example"
+    source = env_example_path()
     if source.is_file():
         dest.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
 

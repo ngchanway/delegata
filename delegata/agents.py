@@ -4,7 +4,7 @@ from typing import Any
 
 import yaml
 
-from .paths import PATHS, ROOT
+from .paths import PATHS, defaults_root
 from .types import AgentProfile, RuntimeKind
 
 # Fallback routing used when policies/routing.yaml is missing or malformed.
@@ -205,13 +205,14 @@ def load_agent_profile(name: str) -> AgentProfile:
 
 
 def resolve_cwd(profile: AgentProfile, task_repo: str | None = None) -> str:
-    cwd = profile.cwd or str(ROOT)
+    shipped = str(defaults_root())
+    cwd = profile.cwd or shipped
     if "${task.repo}" in cwd:
         if not task_repo:
             raise ValueError("Task requires `repo` for code agent but none set")
         return task_repo
     if "${DELEGATA_ROOT}" in cwd:
-        return str(ROOT)
+        return shipped
     return cwd
 
 

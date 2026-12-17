@@ -14,6 +14,23 @@ Personal notes, tasks, and client-specific agents live in `$DELEGATA_HOME` (defa
 
 `$DELEGATA_HOME` defaults to `~/.delegata` when unset. Paths below use that default unless you set the variable or passed `--path` to `init`.
 
+### Install the CLI
+
+PyPI Trusted Publishing is wired for release tags; the first upload is expected with **v0.3.0**. Until that release is on PyPI, install from git:
+
+```bash
+# After v0.3.0 is on PyPI:
+uv tool install delegata
+
+# Until then (or to track main):
+uv tool install git+https://github.com/ngchanway/delegata.git
+
+delegata init
+delegata doctor
+```
+
+### Develop from a checkout
+
 ```bash
 git clone https://github.com/ngchanway/delegata.git
 cd delegata
@@ -25,12 +42,13 @@ uv run delegata status
 uv run delegata run --dry-run
 ```
 
-Then run `uv run delegata doctor`. Before a key is set it reports one problem, "At least one engine configured"; that is expected, and the command exits with code 1.
+Then run `uv run delegata doctor` (or `delegata doctor` if you installed with `uv tool install`). Before a key is set it reports one problem, "At least one engine configured"; that is expected, and the command exits with code 1.
 
-`delegata init` creates `~/.delegata` (including a starter `.env`), copies the example memory files and project registry, and rewrites the example repo path to this checkout. To use another directory:
+`delegata init` creates `~/.delegata` (including a starter `.env`), copies the example memory files and project registry, and — when you run from a source checkout — rewrites the example repo path to that checkout. To use another directory:
 
 ```bash
-uv run delegata init --path ~/somewhere/delegata-home
+delegata init --path ~/somewhere/delegata-home
+# or from a checkout: uv run delegata init --path ~/somewhere/delegata-home
 ```
 
 That path is saved in `$XDG_CONFIG_HOME/delegata/config.yaml` (default `~/.config/delegata/config.yaml`). If `DELEGATA_HOME` is set, it wins over the config file.
@@ -39,25 +57,25 @@ A dry run does not call a model. To run a task for real, set a key (tests never 
 
 ```bash
 # Interactive prompt (needs a TTY):
-uv run delegata config credentials set GEMINI_API_KEY
+delegata config credentials set GEMINI_API_KEY
 
 # One shell only:
 export GEMINI_API_KEY=...
 
 # Persist in the home .env that init created (uncomment the key you use):
 # edit ~/.delegata/.env   # or the path you passed to init --path
-uv run delegata run
+delegata run
 ```
 
-If a run fails, `uv run delegata status` shows the task as `blocked` (engine/API failure) or still `queued` (missing key / pre-flight), with the reason and the run log under `~/.delegata/runs/` (or `$DELEGATA_HOME/runs/` if you set the variable).
+If a run fails, `delegata status` shows the task as `blocked` (engine/API failure) or still `queued` (missing key / pre-flight), with the reason and the run log under `~/.delegata/runs/` (or `$DELEGATA_HOME/runs/` if you set the variable).
 
 ## Where things live
 
-| In the repository | In `$DELEGATA_HOME` |
+| Shipped with the package (checkout or wheel) | In `$DELEGATA_HOME` |
 |---|---|
 | Code, generic agents, skills, policies, evals | Your tasks, memory, runs, sessions, traces, drafts, logs |
 | `projects/delegata.md` and an example `projects/registry.yaml` | Your registry and project notes. A same-named file overrides the example |
-| | Extra agents, skills, or policy files. A same-named file overrides the repo copy |
+| | Extra agents, skills, or policy files. A same-named file overrides the shipped copy |
 
 `delegata doctor` prints the active home and the last successful daemon cycle.
 
@@ -131,6 +149,7 @@ uv run delegata policy validate
 uv run python scripts/check_agents_md.py
 bash scripts/gitleaks.sh
 uv run basedpyright
+bash scripts/wheel_smoke.sh
 ```
 
 Install the local git hooks (gitleaks before commit, ruff and pytest before push, and no direct push to `main`):

@@ -30,6 +30,7 @@ uv run delegata policy validate
 uv run python scripts/check_agents_md.py
 bash scripts/gitleaks.sh
 uv run basedpyright
+bash scripts/wheel_smoke.sh
 ```
 <!-- agents-md:commands:end -->
 
@@ -53,15 +54,15 @@ uv run basedpyright
 | `delegata/notify.py` | Durable alert outbox for failed runs and waiting approvals; the Telegram bot (`delegata/telegram/alerts.py`) is the only sender |
 | `delegata/integrations.py` | Draft-only adapters (write files under `drafts/`) |
 | `delegata/eval.py`, `delegata/traces.py`, `delegata/improve.py` | Eval harness, span traces, gated improvement proposals |
-| `delegata/config.py`, `delegata/paths.py` | Credentials (keyring → .env → env); `PATHS` resolves `$DELEGATA_HOME` state and repo defaults (overlay file wins) |
+| `delegata/config.py`, `delegata/paths.py` | Credentials (keyring → .env → env); `PATHS` resolves `$DELEGATA_HOME` state and shipped defaults (checkout or `delegata._data` in a wheel; overlay file wins) |
 | `delegata/home.py` | `delegata init` scaffold for `$DELEGATA_HOME` |
-| `policies/` | Routing, rules, sandbox and integration config (YAML) |
-| `agents/`, `skills/`, `evals/` | Runtime agent profiles, playbooks, golden cases and rubrics |
+| `policies/` | Routing, rules, sandbox and integration config (YAML); bundled into the wheel |
+| `agents/`, `skills/`, `evals/` | Runtime agent profiles, playbooks, golden cases and rubrics; bundled into the wheel |
 | `tests/` | pytest suite; `tests/conftest.py` provides isolated fixtures |
 
 ## Conventions
 
-- Resolve every state or config path through `delegata/paths.py` (`PATHS`); never hard-code repo-relative state paths.
+- Resolve every state or config path through `delegata/paths.py` (`PATHS` / `defaults_root()`); never hard-code repo-relative state paths. Wheel installs read shipped defaults from package data.
 - Python 3.12+ syntax: builtin generics, `X | None`, dataclasses or TypedDict (`delegata/types.py`), `pathlib.Path`.
 - Click for CLI; errors to stderr with a non-zero exit code. No new heavy dependencies without a stated reason; add them with `uv add` and commit `uv.lock`.
 - Engines implement `BaseEngine` and return the documented result dict, including token and cost fields. Do not drop cost/token tracking.

@@ -6,14 +6,14 @@ Delegata is a local, markdown-first Python CLI. A lead agent plans work and dele
 
 | Root | What it holds |
 |---|---|
-| Repository checkout | Code, generic agent profiles, skills, policies, evals, and example projects |
+| Shipped defaults | Code plus generic agent profiles, skills, policies, evals, and example projects. In a source checkout these live next to the package; in a wheel they are packaged under `delegata._data` and resolved via `importlib.resources` |
 | `$DELEGATA_HOME` (default `~/.delegata`) | Personal state and overrides |
 
-Home is chosen in this order: the `DELEGATA_HOME` environment variable, then `home:` in `$XDG_CONFIG_HOME/delegata/config.yaml` (`XDG_CONFIG_HOME` defaults to `~/.config`), then `~/.delegata`. `delegata init` creates the directory from the shipped examples. Do not point it inside the checkout.
+Home is chosen in this order: the `DELEGATA_HOME` environment variable, then `home:` in `$XDG_CONFIG_HOME/delegata/config.yaml` (`XDG_CONFIG_HOME` defaults to `~/.config`), then `~/.delegata`. `delegata init` creates the directory from the shipped examples. Do not point it inside the checkout (or the packaged defaults tree).
 
 **State (home only):** `inbox/`, `work/`, `runs/`, `sessions/`, `traces/`, `drafts/`, `memory/`, `improvements/`, `logs/`, `approvals.jsonl` (append-only approve/reject audit), `notifications/` (alert outbox), and `.env`.
 
-**Layered (repo default, home file wins):** `agents/`, `skills/`, `policies/`, `evals/`, `projects/`. A same-named relative path in home replaces the repo file. Extra files in home are added. `delegata/paths.py` (`PATHS`) is the only place that resolves these paths.
+**Layered (shipped default, home file wins):** `agents/`, `skills/`, `policies/`, `evals/`, `projects/`. A same-named relative path in home replaces the shipped file. Extra files in home are added. `delegata/paths.py` (`PATHS` / `defaults_root()`) is the only place that resolves these paths.
 
 Safety invariants are hard-coded. An overlay cannot make ops tasks auto-approved, mark ops output done, or remove the built-in sandbox denied patterns. The improver cannot write `policies/rules.yaml` or `policies/sandbox.yaml`.
 

@@ -14,6 +14,7 @@
 - [ ] `uv run python scripts/check_agents_md.py`
 - [ ] `bash scripts/gitleaks.sh`
 - [ ] `uv run basedpyright`
+- [ ] `bash scripts/wheel_smoke.sh`
 
 ## Adversarial review checklist
 
