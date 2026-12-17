@@ -76,6 +76,7 @@ def read_task_file(path: str | Path) -> TaskFile:
         agent=_as_str(meta.get("agent", "")),
         approval=_as_approval(meta.get("approval", "auto")),
         created=_as_str(meta.get("created", "")),
+        gated=bool(meta.get("gated", False)),
         project=_as_opt_str(meta.get("project")),
         repo=_as_opt_str(meta.get("repo")),
         org=_as_opt_str(meta.get("org")),
@@ -105,6 +106,8 @@ def write_task_file(path: str | Path, fm: TaskFrontmatter, body: str) -> None:
         "approval": fm.approval,
         "created": fm.created,
     }
+    if fm.gated:
+        metadata["gated"] = True
     if fm.project is not None:
         metadata["project"] = fm.project
     if fm.repo is not None:

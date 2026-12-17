@@ -157,11 +157,13 @@ def test_approve_task(tmp_paths):
 
     task = require(approve_task("task-x"))
     assert task.frontmatter.approval == "auto"
+    assert task.frontmatter.gated is True
     assert task.frontmatter.status == "queued"
 
     # Persisted to disk
     reloaded = require(find_task_by_id("task-x"))
     assert reloaded.frontmatter.approval == "auto"
+    assert reloaded.frontmatter.gated is True
     assert reloaded.frontmatter.status == "queued"
 
 
@@ -182,10 +184,12 @@ def test_reject_restores_required_after_approve(tmp_paths):
     )
     require(approve_task("task-ops"))
     assert require(find_task_by_id("task-ops")).frontmatter.approval == "auto"
+    assert require(find_task_by_id("task-ops")).frontmatter.gated is True
 
     rejected = require(reject_task("task-ops", "not yet"))
     assert rejected.frontmatter.status == "blocked"
     assert rejected.frontmatter.approval == "required"
+    assert rejected.frontmatter.gated is True
     assert require(find_task_by_id("task-ops")).frontmatter.approval == "required"
 
 
@@ -202,6 +206,25 @@ def test_reject_keeps_auto_for_non_gated_tasks(tmp_paths):
     rejected = require(reject_task("task-know", "needs more detail"))
     assert rejected.frontmatter.status == "blocked"
     assert rejected.frontmatter.approval == "auto"
+    assert rejected.frontmatter.gated is False
+
+
+def test_reject_preserves_manual_required_without_approve(tmp_paths):
+    """Explicit approval: required must not fall back to infer_approval on Reject."""
+    write_work_task(
+        make_task(
+            task_id="task-manual",
+            task_type="knowledge",
+            approval="required",
+            title="Review the brief carefully",
+            body="summarise the research notes with no external actions",
+        )
+    )
+    rejected = require(reject_task("task-manual", "not ready"))
+    assert rejected.frontmatter.status == "blocked"
+    assert rejected.frontmatter.approval == "required"
+    assert rejected.frontmatter.gated is True
+    assert require(find_task_by_id("task-manual")).frontmatter.approval == "required"
 
 
 def test_approve_reject_reopen_requires_fresh_approval(tmp_paths):
@@ -223,6 +246,33 @@ def test_approve_reject_reopen_requires_fresh_approval(tmp_paths):
     assert reopened is not None
     assert reopened.frontmatter.status == "queued"
     assert reopened.frontmatter.approval == "required"
+    assert needs_approval_before_run(reopened.frontmatter)
+    assert runnable_queued_tasks(limit=10) == []
+
+
+def test_manual_required_approve_reject_reopen_needs_fresh_approval(tmp_paths):
+    """Knowledge + explicit required (no policy keywords) still re-gates after Approve."""
+    write_work_task(
+        make_task(
+            task_id="task-manual-gate",
+            task_type="knowledge",
+            approval="required",
+            title="Review the brief carefully",
+            body="summarise the research notes with no external actions",
+        )
+    )
+    require(approve_task("task-manual-gate"))
+    approved = require(find_task_by_id("task-manual-gate"))
+    assert approved.frontmatter.approval == "auto"
+    assert approved.frontmatter.gated is True
+
+    require(reject_task("task-manual-gate", "hold off"))
+    reopened, error = reopen_task("task-manual-gate")
+    assert error is None
+    assert reopened is not None
+    assert reopened.frontmatter.status == "queued"
+    assert reopened.frontmatter.approval == "required"
+    assert reopened.frontmatter.gated is True
     assert needs_approval_before_run(reopened.frontmatter)
     assert runnable_queued_tasks(limit=10) == []
 

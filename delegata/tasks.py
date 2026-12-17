@@ -189,6 +189,10 @@ def approve_task(task_id: str) -> TaskFile | None:
     task = find_task_by_id(task_id)
     if not task:
         return None
+    # Remember the gate before clearing it so Reject can restore required for
+    # both policy-inferred and explicitly frontmatter-gated tasks.
+    if task.frontmatter.approval == "required":
+        task.frontmatter.gated = True
     task.frontmatter.approval = "auto"
     if task.frontmatter.status == "review":
         task.frontmatter.status = "queued"
@@ -217,12 +221,34 @@ def complete_task(task_id: str, note: str | None = None) -> TaskFile | None:
     return task
 
 
+def _approval_after_reject(task: TaskFile) -> None:
+    """Withdraw a prior Approve; restore required for any previously gated task.
+
+    A task stays/returns to ``approval: required`` when it is already required,
+    marked ``gated`` (set by Approve of a required task, or by a prior restore),
+    or policy ``infer_approval`` still requires a gate. Genuinely auto tasks stay
+    auto. Infer runs on title+body before the rejection note is appended so the
+    note cannot influence keyword matching.
+    """
+    combined = f"{task.frontmatter.title}\n{task.body}"
+    if (
+        task.frontmatter.approval == "required"
+        or task.frontmatter.gated
+        or infer_approval(task.frontmatter.type, combined) == "required"
+    ):
+        task.frontmatter.approval = "required"
+        task.frontmatter.gated = True
+    else:
+        task.frontmatter.approval = "auto"
+
+
 def reject_task(task_id: str, reason: str) -> TaskFile | None:
     """Block a task with a rejection reason, cross-referencing the latest run log.
 
-    Also withdraws any prior Approve: policy is re-applied so Retry/reopen cannot
-    run a previously gated task without a fresh approval. Tasks that policy leaves
-    as ``auto`` stay ``auto`` (a reject of a non-gated task does not invent a gate).
+    Also withdraws any prior Approve so Retry/reopen cannot run a previously
+    gated task without a fresh approval. Covers policy-inferred gates and
+    explicit ``approval: required`` in frontmatter (via the sticky ``gated``
+    flag set on Approve). Genuinely ``auto`` tasks stay ``auto``.
     """
     from .runlogs import latest_run_log
 
@@ -232,12 +258,7 @@ def reject_task(task_id: str, reason: str) -> TaskFile | None:
 
     task.frontmatter.status = "blocked"
     task.frontmatter.last_error = f"Rejected: {reason}"
-    # Re-apply policy before appending the rejection note so the note cannot
-    # influence keyword matching. ``approve_task`` sets approval to auto; without
-    # this restore, Telegram Retry / ``reopen_task`` would leave a gated task
-    # runnable and skip a new ``approval_waiting`` alert.
-    combined = f"{task.frontmatter.title}\n{task.body}"
-    task.frontmatter.approval = infer_approval(task.frontmatter.type, combined)
+    _approval_after_reject(task)
 
     log = latest_run_log(task_id)
     log_ref = f" (run: {log.path.name})" if log else ""
