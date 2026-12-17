@@ -56,6 +56,13 @@ approval:
     - force push
     - purchase
     - billing
+  # Reminder and timeout for queued approval: required tasks (fail-closed).
+  # Hours since the daemon first noticed the wait. Set either to 0 to disable
+  # that step. When both are enabled, reminder_after_hours must be less than
+  # timeout_after_hours. timeout_fallback is stay_blocked only (never auto-approve).
+  reminder_after_hours: 4
+  timeout_after_hours: 24
+  timeout_fallback: stay_blocked
 
 status_after_success:
   # Tasks matching one of these rules transition straight to done after a

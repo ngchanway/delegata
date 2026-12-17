@@ -62,14 +62,22 @@ class DeliveryReport:
 
 
 def _still_relevant(event: notify.Event) -> tuple[bool, TaskFile | None]:
-    """An approval alert is stale once the task is approved, gone, or moved on."""
+    """Drop stale approval alerts once the task is approved, gone, or moved on."""
     task = find_task_by_id(event.task_id) if event.task_id else None
-    if event.kind != notify.KIND_APPROVAL_WAITING:
-        return True, task
-    if task is None:
-        return False, None
-    ok = task.frontmatter.approval == "required" and task.frontmatter.status == "queued"
-    return ok, task
+    if event.kind in notify.APPROVAL_ACTIONABLE_KINDS:
+        if task is None:
+            return False, None
+        ok = (
+            task.frontmatter.approval == "required"
+            and task.frontmatter.status == "queued"
+        )
+        return ok, task
+    if event.kind == notify.KIND_APPROVAL_TIMEOUT:
+        # Informational: still send unless the task was approved or removed first.
+        if task is None:
+            return False, None
+        return task.frontmatter.approval == "required", task
+    return True, task
 
 
 def _line(event: notify.Event, task: TaskFile | None) -> str:
@@ -77,12 +85,28 @@ def _line(event: notify.Event, task: TaskFile | None) -> str:
     if hidden:
         if event.kind == notify.KIND_APPROVAL_WAITING:
             return "A confidential task needs approval. Details stay on this machine."
+        if event.kind == notify.KIND_APPROVAL_REMINDER:
+            return (
+                "A confidential task still needs approval. "
+                "Details stay on this machine."
+            )
+        if event.kind == notify.KIND_APPROVAL_TIMEOUT:
+            return (
+                "A confidential task's approval timed out and stays blocked. "
+                "Details stay on this machine."
+            )
         if event.kind == notify.KIND_RUN_FAILED:
             return "A run failed on a confidential task. Details stay on this machine."
         return "An alert about a confidential task was not delivered."
     title = f" — {event.title}" if event.title else ""
     if event.kind == notify.KIND_APPROVAL_WAITING:
         return f"Approval needed: {event.task_id}{title}"
+    if event.kind == notify.KIND_APPROVAL_REMINDER:
+        note = f"\n  {event.detail}" if event.detail else ""
+        return f"Approval reminder: {event.task_id}{title}{note}"
+    if event.kind == notify.KIND_APPROVAL_TIMEOUT:
+        note = f"\n  {event.detail}" if event.detail else ""
+        return f"Approval timed out: {event.task_id}{title}{note}"
     if event.kind == notify.KIND_RUN_FAILED:
         reason = f"\n  {event.detail}" if event.detail else ""
         return f"Run failed: {event.task_id}{title}{reason}"
@@ -97,8 +121,10 @@ def render_digest(
 ) -> Outgoing:
     """One message for the alerts due now, with Approve/Reject for waiting tasks.
 
-    A single alert reads as a plain message. Several become a numbered digest and
-    the buttons say which line they act on, so a button never reveals a task id.
+    Waiting and reminder alerts carry buttons. Timeout alerts do not (the task is
+    already blocked; reopen then approve). A single alert reads as a plain
+    message. Several become a numbered digest and the buttons say which line
+    they act on, so a button never reveals a task id.
     """
     settings = settings or load_settings()
     numbered = len(items) > 1
@@ -108,7 +134,7 @@ def render_digest(
     for index, (event, task) in enumerate(items, start=1):
         text = redact_text(_line(event, task), settings=settings)
         lines.append(f"{index}. {text}" if numbered else text)
-        if event.kind != notify.KIND_APPROVAL_WAITING or task is None:
+        if event.kind not in notify.APPROVAL_ACTIONABLE_KINDS or task is None:
             continue
         if len(buttons) >= MAX_APPROVAL_BUTTONS:
             skipped_buttons += 1
@@ -188,7 +214,7 @@ async def deliver_outbox(
         else:
             stale.append(event.id)
     if stale:
-        notify.mark_skipped(stale, "no longer waiting for approval", now)
+        notify.mark_skipped(stale, "approval alert no longer applies", now)
         report.skipped = len(stale)
 
     # Delivery is at-least-once (see notify.record_delivery). Each successful

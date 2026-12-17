@@ -1,11 +1,18 @@
 """Tests for policy inference and pre-run blocking (delegata/policy.py)."""
 
+from datetime import timedelta
+
 from delegata.policy import (
+    DEFAULT_REMINDER_AFTER_HOURS,
+    DEFAULT_TIMEOUT_AFTER_HOURS,
+    DEFAULT_TIMEOUT_FALLBACK,
+    approval_waiting_policy,
     default_approval_for_type,
     infer_approval,
     infer_type_from_text,
     status_after_success,
     task_blocked_by_policy,
+    validate_policy_rules,
 )
 from tests.conftest import make_task
 
@@ -102,3 +109,109 @@ def test_status_after_success():
     assert status_after_success("required", "knowledge") == "review"
     # Without a task type, stay conservative
     assert status_after_success("auto") == "review"
+
+
+def test_approval_waiting_policy_defaults():
+    policy = approval_waiting_policy({"approval": {}})
+    assert policy.reminder_after == timedelta(hours=DEFAULT_REMINDER_AFTER_HOURS)
+    assert policy.timeout_after == timedelta(hours=DEFAULT_TIMEOUT_AFTER_HOURS)
+    assert policy.fallback == DEFAULT_TIMEOUT_FALLBACK
+
+
+def test_approval_waiting_policy_can_disable_steps():
+    policy = approval_waiting_policy(
+        {
+            "approval": {
+                "reminder_after_hours": 0,
+                "timeout_after_hours": False,
+                "timeout_fallback": "stay_blocked",
+            }
+        }
+    )
+    assert policy.reminder_after is None and policy.timeout_after is None
+    assert policy.fallback == "stay_blocked"
+
+
+def test_approval_waiting_policy_unknown_fallback_stays_blocked():
+    policy = approval_waiting_policy({"approval": {"timeout_fallback": "auto_approve"}})
+    assert policy.fallback == "stay_blocked"
+
+
+def test_policy_validate_accepts_timeout_settings(tmp_paths):
+    (tmp_paths / "policies" / "rules.yaml").write_text(
+        """
+type_inference:
+  code: [bug]
+  knowledge: [research]
+  ops: [email]
+default_type: knowledge
+approval:
+  required_types: [ops]
+  external_action_keywords: [send]
+  reminder_after_hours: 2
+  timeout_after_hours: 12
+  timeout_fallback: stay_blocked
+status_after_success:
+  done:
+    - type: knowledge
+      approval: auto
+auto_done: []
+""",
+        encoding="utf-8",
+    )
+    assert validate_policy_rules() == []
+
+
+def test_policy_validate_rejects_bad_timeout_settings(tmp_paths):
+    (tmp_paths / "policies" / "rules.yaml").write_text(
+        """
+type_inference:
+  code: [bug]
+  knowledge: [research]
+  ops: [email]
+default_type: knowledge
+approval:
+  required_types: [ops]
+  external_action_keywords: [send]
+  reminder_after_hours: 24
+  timeout_after_hours: 4
+  timeout_fallback: auto_approve
+status_after_success:
+  done:
+    - type: knowledge
+      approval: auto
+auto_done: []
+""",
+        encoding="utf-8",
+    )
+    problems = validate_policy_rules()
+    assert any("reminder_after_hours must be less than" in p for p in problems)
+    assert any("timeout_fallback must be one of" in p for p in problems)
+
+
+def test_policy_validate_rejects_negative_and_non_numeric_hours(tmp_paths):
+    (tmp_paths / "policies" / "rules.yaml").write_text(
+        """
+type_inference:
+  code: [bug]
+  knowledge: [research]
+  ops: [email]
+default_type: knowledge
+approval:
+  required_types: [ops]
+  external_action_keywords: [send]
+  reminder_after_hours: -1
+  timeout_after_hours: soon
+status_after_success:
+  done:
+    - type: knowledge
+      approval: auto
+auto_done: []
+""",
+        encoding="utf-8",
+    )
+    problems = validate_policy_rules()
+    assert any("reminder_after_hours must be >= 0" in p for p in problems)
+    assert any(
+        "timeout_after_hours must be a non-negative number" in p for p in problems
+    )

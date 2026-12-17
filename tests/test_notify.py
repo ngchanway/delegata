@@ -197,14 +197,18 @@ def test_unreadable_entries_are_skipped_not_fatal(tmp_paths):
 # --- approvals waiting ------------------------------------------------------------
 
 
+def _episode(first_seen: datetime, *, reminded: bool = False) -> dict[str, object]:
+    return {"first_seen": notify._stamp(first_seen), "reminded": reminded}
+
+
 def test_scan_records_first_seen_once_per_episode(tmp_paths):
     waiting = make_task(task_id="gate", title="Send the email", approval="required")
     created = notify.scan_approvals([waiting], now=at())
     assert [e.kind for e in created] == ["approval_waiting"]
-    assert read_box()["approvals"] == {"gate": notify._stamp(at())}
+    assert read_box()["approvals"] == {"gate": _episode(at())}
     # Still waiting: no second alert, first_seen unchanged.
     assert notify.scan_approvals([waiting], now=at(30)) == []
-    assert read_box()["approvals"] == {"gate": notify._stamp(at())}
+    assert read_box()["approvals"] == {"gate": _episode(at())}
     # Approved, then required again later: a new episode.
     assert notify.scan_approvals([], now=at(60)) == []
     assert read_box()["approvals"] == {}
@@ -256,7 +260,7 @@ def test_approve_reject_reopen_starts_new_approval_episode(tmp_paths):
 
     second = notify.scan_approvals(now=at(3))
     assert [e.kind for e in second] == ["approval_waiting"]
-    assert read_box()["approvals"] == {"gate": notify._stamp(at(3))}
+    assert read_box()["approvals"] == {"gate": _episode(at(3))}
     assert len(read_box()["events"]) == 2
 
 
@@ -289,13 +293,169 @@ def test_manual_required_approve_reject_reopen_starts_new_approval_episode(tmp_p
 
     second = notify.scan_approvals(now=at(2))
     assert [e.kind for e in second] == ["approval_waiting"]
-    assert read_box()["approvals"] == {"manual": notify._stamp(at(2))}
+    assert read_box()["approvals"] == {"manual": _episode(at(2))}
     assert len(read_box()["events"]) == 2
 
 
 def test_scan_reads_work_dir_by_default(tmp_paths):
     write_work_task(make_task(task_id="gate", approval="required"))
     assert len(notify.scan_approvals(now=at())) == 1
+
+
+def test_legacy_string_approval_episode_is_read(tmp_paths):
+    """Part-1 outboxes stored first_seen as a bare string."""
+    write_work_task(make_task(task_id="gate", approval="required"))
+    notify.outbox_dir().mkdir(parents=True, exist_ok=True)
+    notify.outbox_path().write_text(
+        json.dumps(
+            {
+                "events": [],
+                "dead": [],
+                "approvals": {"gate": notify._stamp(at())},
+                "last_failure": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert notify.scan_approvals(now=at(30)) == []
+    assert read_box()["approvals"] == {"gate": _episode(at())}
+
+
+# --- reminder and timeout ------------------------------------------------------------
+
+
+def test_reminder_fires_once_after_four_hours(tmp_paths):
+    write_work_task(
+        make_task(task_id="gate", title="Send the email", approval="required")
+    )
+    assert [e.kind for e in notify.scan_approvals(now=at())] == ["approval_waiting"]
+    # Just under 4h: still quiet.
+    assert notify.scan_approvals(now=at(4 * 60 - 1)) == []
+    assert read_box()["approvals"]["gate"]["reminded"] is False
+
+    reminded = notify.scan_approvals(now=at(4 * 60))
+    assert [e.kind for e in reminded] == ["approval_reminder"]
+    assert reminded[0].detail == "Still waiting after 4h"
+    assert read_box()["approvals"]["gate"]["reminded"] is True
+    # Later cycles do not repeat the reminder.
+    assert notify.scan_approvals(now=at(4 * 60 + 30)) == []
+    assert notify.scan_approvals(now=at(8 * 60)) == []
+    kinds = [e["kind"] for e in read_box()["events"]]
+    assert kinds.count("approval_reminder") == 1
+
+
+def test_timeout_blocks_and_queues_alert_once(tmp_paths):
+    from delegata.tasks import find_task_by_id
+
+    write_work_task(
+        make_task(
+            task_id="gate",
+            title="Deploy the canary",
+            approval="required",
+            task_type="ops",
+            agent="ops-default",
+            body="deploy to production",
+        )
+    )
+    assert [e.kind for e in notify.scan_approvals(now=at())] == ["approval_waiting"]
+    assert [e.kind for e in notify.scan_approvals(now=at(4 * 60))] == [
+        "approval_reminder"
+    ]
+    # After the reminder, quiet until timeout.
+    assert notify.scan_approvals(now=at(24 * 60 - 1)) == []
+
+    timed = notify.scan_approvals(now=at(24 * 60))
+    assert [e.kind for e in timed] == ["approval_timeout"]
+    assert "stays blocked until approved" in (timed[0].detail or "")
+    blocked = require(find_task_by_id("gate"))
+    assert blocked.frontmatter.status == "blocked"
+    assert blocked.frontmatter.approval == "required"
+    assert blocked.frontmatter.gated is True
+    assert blocked.frontmatter.last_error is not None
+    assert "timed out after 24h" in blocked.frontmatter.last_error.lower()
+    assert "gate" not in read_box()["approvals"]
+
+    # No longer queued: further scans do nothing, and the timeout is not repeated.
+    assert notify.scan_approvals(now=at(24 * 60 + 30)) == []
+    assert [e["kind"] for e in read_box()["events"]].count("approval_timeout") == 1
+
+
+def test_reopen_after_timeout_keeps_gate_and_starts_new_episode(tmp_paths):
+    from delegata.daemon import runnable_queued_tasks
+    from delegata.tasks import find_task_by_id, reopen_task
+
+    write_work_task(
+        make_task(
+            task_id="gate",
+            title="Send the email",
+            approval="required",
+            task_type="ops",
+            agent="ops-default",
+            body="send email to stakeholders",
+            gated=True,
+        )
+    )
+    notify.scan_approvals(now=at())
+    notify.scan_approvals(now=at(24 * 60))
+    blocked = require(find_task_by_id("gate"))
+    assert blocked.frontmatter.status == "blocked"
+    assert blocked.frontmatter.approval == "required"
+
+    reopened, error = reopen_task("gate")
+    assert error is None and reopened is not None
+    assert reopened.frontmatter.status == "queued"
+    assert reopened.frontmatter.approval == "required"
+    assert reopened.frontmatter.gated is True
+    # Daemon must not pick it up until approved.
+    assert runnable_queued_tasks(10) == []
+
+    second = notify.scan_approvals(now=at(24 * 60 + 1))
+    assert [e.kind for e in second] == ["approval_waiting"]
+    assert read_box()["approvals"] == {"gate": _episode(at(24 * 60 + 1))}
+
+
+def test_confidential_reminder_and_timeout_redact_outbox(tmp_paths):
+    write_work_task(
+        make_task(
+            task_id="2026-06-01-acme-merger",
+            title="Acme merger plan",
+            approval="required",
+            project="client-alpha",
+        )
+    )
+    with patch("delegata.notify._confidential", return_value=True):
+        notify.scan_approvals(now=at())
+        reminder = notify.scan_approvals(now=at(4 * 60))
+        assert [e.kind for e in reminder] == ["approval_reminder"]
+        assert reminder[0].confidential
+        assert reminder[0].title == "" and reminder[0].detail == ""
+        timed = notify.scan_approvals(now=at(24 * 60))
+        assert [e.kind for e in timed] == ["approval_timeout"]
+        assert timed[0].confidential
+        assert timed[0].title == "" and timed[0].detail == ""
+    raw = notify.outbox_path().read_text(encoding="utf-8")
+    # Titles and detail stay empty; the task id still keys the episode.
+    assert "Acme merger plan" not in raw
+    assert '"title": ""' in raw and '"detail": ""' in raw
+
+
+def test_reminder_skipped_when_disabled_in_policy(tmp_paths, monkeypatch):
+    from delegata.policy import ApprovalWaitingPolicy
+
+    write_work_task(make_task(task_id="gate", approval="required"))
+    notify.scan_approvals(now=at())
+    monkeypatch.setattr(
+        "delegata.policy.approval_waiting_policy",
+        lambda: ApprovalWaitingPolicy(
+            reminder_after=None,
+            timeout_after=timedelta(hours=24),
+            fallback="stay_blocked",
+            reminder_hours=None,
+            timeout_hours=24.0,
+        ),
+    )
+    assert notify.scan_approvals(now=at(4 * 60)) == []
+    assert notify.scan_approvals(now=at(24 * 60))[0].kind == "approval_timeout"
 
 
 # --- delivery bookkeeping ------------------------------------------------------------

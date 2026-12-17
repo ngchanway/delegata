@@ -61,6 +61,7 @@ Credentials resolve keyring, then `$DELEGATA_HOME/.env`, then the shell environm
 - **infer_approval()** - Auto vs required (ops, external-action keywords, sandbox denied patterns)
 - **task_blocked_by_policy()** - Check approval, repo, dependencies (`delegata/deps.py`)
 - **status_after_success() / matches_auto_done()** - Post-run status and daemon auto-done rules
+- **approval_waiting_policy()** - Reminder/timeout durations and fail-closed fallback (`stay_blocked`) for queued approvals
 - **validate_policy_rules()** - CLI: `delegata policy validate`
 
 ### 5. Engines (`delegata/engines/`)
