@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -57,6 +58,13 @@ class EvalVerdict:
     model: str | None = None
 
 
+def _is_invalid_max_cost_usd(max_cost_usd: object) -> bool:
+    """True for bools, non-numbers, NaN, ±inf, or negatives."""
+    if isinstance(max_cost_usd, bool) or not isinstance(max_cost_usd, (int, float)):
+        return True
+    return not math.isfinite(max_cost_usd) or max_cost_usd < 0
+
+
 @dataclass
 class CostTracker:
     """Hard USD guardrail for live capability grading.
@@ -71,6 +79,13 @@ class CostTracker:
     tokens_input: int = 0
     tokens_output: int = 0
     budget_hit: bool = False
+
+    def __post_init__(self) -> None:
+        if _is_invalid_max_cost_usd(self.max_cost_usd):
+            raise ValueError(
+                f"max_cost_usd must be a finite non-negative number "
+                f"(got {self.max_cost_usd!r})"
+            )
 
     def ensure_can_start(self) -> None:
         if self.spent_usd >= self.max_cost_usd:
@@ -353,6 +368,10 @@ def _validate_case(case: Any, source: str) -> dict[str, Any]:
         )
     if "expect_pass" not in case:
         raise GoldenCaseError(f"{source}: expect_pass is required")
+    if not isinstance(case["expect_pass"], bool):
+        raise GoldenCaseError(
+            f"{source}: expect_pass must be a boolean (got {case['expect_pass']!r})"
+        )
     return case
 
 
@@ -465,7 +484,7 @@ def run_golden_suite(suite: str | None = None) -> list[dict[str, Any]]:
             verdict = _replay_critic(task, result, case["critic_reply"])
         else:
             verdict = evaluate_deterministic(task, result)
-        ok = verdict.passed == bool(case["expect_pass"])
+        ok = verdict.passed == case["expect_pass"]
         if "expect_error_class" in case:
             ok = ok and verdict.error_class == case["expect_error_class"]
         rows.append(
@@ -497,12 +516,16 @@ def trial_pass_at_k(trial_oks: list[bool]) -> bool:
     return any(trial_oks)
 
 
-def trial_pass_all_k(trial_oks: list[bool]) -> bool:
-    """True when every completed trial succeeded (pass^k / pass_all_k)."""
-    return bool(trial_oks) and all(trial_oks)
+def trial_pass_all_k(trial_oks: list[bool], trials: int) -> bool:
+    """True only when all ``trials`` (k) attempts completed and succeeded (pass^k).
+
+    A budget-stopped run with fewer than ``trials`` outcomes is never pass^k,
+    even if every completed trial passed.
+    """
+    return len(trial_oks) == trials and trials > 0 and all(trial_oks)
 
 
-def aggregate_trial_metrics(trial_oks: list[bool]) -> dict[str, Any]:
+def aggregate_trial_metrics(trial_oks: list[bool], *, trials: int) -> dict[str, Any]:
     total = len(trial_oks)
     ok = sum(1 for value in trial_oks if value)
     return {
@@ -510,7 +533,7 @@ def aggregate_trial_metrics(trial_oks: list[bool]) -> dict[str, Any]:
         "trials_ok": ok,
         "pass_rate": round(ok / total, 4) if total else None,
         "pass_at_k": trial_pass_at_k(trial_oks) if total else False,
-        "pass_all_k": trial_pass_all_k(trial_oks) if total else False,
+        "pass_all_k": trial_pass_all_k(trial_oks, trials),
     }
 
 
@@ -570,8 +593,10 @@ async def run_capability_suite_async(
     """
     if trials < 1:
         raise GoldenCaseError("trials must be >= 1")
-    if max_cost_usd < 0:
-        raise GoldenCaseError("max_cost_usd must be >= 0")
+    if _is_invalid_max_cost_usd(max_cost_usd):
+        raise GoldenCaseError(
+            f"max_cost_usd must be a finite non-negative number (got {max_cost_usd!r})"
+        )
 
     engine_name = engine or resolve_capability_engine()
     model_id = model or resolve_capability_model()
@@ -626,7 +651,7 @@ async def run_capability_suite_async(
         task = _task_from_case(case)
         result = case.get("result") or {}
         reference = str(case["reference"])
-        expect_pass = bool(case["expect_pass"])
+        expect_pass = case["expect_pass"]
         trial_rows: list[dict[str, Any]] = []
         trial_oks: list[bool] = []
 
@@ -685,10 +710,9 @@ async def run_capability_suite_async(
                 # Cap reached after this call: finish recording the trial, then stop.
                 status = "budget_stopped"
                 stop = True
-                # Still allow remaining trials only if spend is somehow under; else stop.
                 break
 
-        metrics = aggregate_trial_metrics(trial_oks)
+        metrics = aggregate_trial_metrics(trial_oks, trials=trials)
         # Capability case "ok" follows pass@k (at least one good trial).
         case_ok = bool(metrics["pass_at_k"]) if metrics["trials_completed"] else False
         rows.append(

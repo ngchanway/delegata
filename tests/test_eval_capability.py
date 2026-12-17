@@ -75,15 +75,21 @@ def _fail_turn(tokens_in: int = 100, tokens_out: int = 50) -> AssistantTurn:
 def test_trial_aggregation_helpers():
     assert trial_pass_at_k([False, True, False]) is True
     assert trial_pass_at_k([False, False]) is False
-    assert trial_pass_all_k([True, True, True]) is True
-    assert trial_pass_all_k([True, False, True]) is False
-    assert trial_pass_all_k([]) is False
-    metrics = aggregate_trial_metrics([True, False, True])
+    assert trial_pass_all_k([True, True, True], 3) is True
+    assert trial_pass_all_k([True, False, True], 3) is False
+    assert trial_pass_all_k([], 3) is False
+    # Fewer than k completed trials is never pass^k, even if all completed passed.
+    assert trial_pass_all_k([True], 3) is False
+    assert trial_pass_all_k([True, True], 3) is False
+    metrics = aggregate_trial_metrics([True, False, True], trials=3)
     assert metrics["trials_completed"] == 3
     assert metrics["trials_ok"] == 2
     assert metrics["pass_rate"] == pytest.approx(0.6667)
     assert metrics["pass_at_k"] is True
     assert metrics["pass_all_k"] is False
+    partial = aggregate_trial_metrics([True], trials=3)
+    assert partial["pass_at_k"] is True
+    assert partial["pass_all_k"] is False
 
 
 def test_cost_tracker_refuses_new_calls_at_cap():
@@ -94,6 +100,21 @@ def test_cost_tracker_refuses_new_calls_at_cap():
     assert tracker.budget_hit is True
     with pytest.raises(BudgetExceeded):
         tracker.ensure_can_start()
+
+
+def test_cost_tracker_rejects_non_finite_and_negative_caps():
+    for bad in (float("nan"), float("inf"), float("-inf"), -0.01, True, False):
+        with pytest.raises(ValueError, match="max_cost_usd"):
+            CostTracker(max_cost_usd=bad)  # type: ignore[arg-type]
+
+
+def test_run_capability_suite_rejects_non_finite_max_cost():
+    async def unused(**_kwargs):
+        raise AssertionError("should not run")
+
+    for bad in (float("nan"), float("inf"), float("-inf"), -1.0):
+        with pytest.raises(GoldenCaseError, match="max_cost_usd"):
+            run_capability_suite(trials=1, max_cost_usd=bad, complete_fn=unused)
 
 
 def test_cost_tracker_allows_calls_under_cap():
@@ -187,9 +208,36 @@ def test_hard_cost_cap_stops_before_next_call(tmp_paths):
     assert summary["cost_usd"] >= 0.01
     # First trial of first case may complete; further calls must stop.
     assert len(calls) == 1
-    assert summary["cases"][0]["trials_completed"] == 1
+    first = summary["cases"][0]
+    assert first["trials_completed"] == 1
+    assert first["pass_at_k"] is True
+    assert first["pass_all_k"] is False
+    assert first["pass^k"] is False
     assert summary["cases"][1]["skipped"] is True
     assert summary["cases"][1]["skip_reason"] == "budget_hit"
+
+
+def test_budget_stopped_partial_all_pass_is_not_pass_all_k(tmp_paths):
+    """pass^k requires full k trials; one passing trial under a tiny cap is not enough."""
+    _write_case(tmp_paths, "a.yaml", _capability_case(id="partial-pass"))
+
+    async def complete_fn(**_kwargs):
+        return _pass_turn(tokens_in=100_000, tokens_out=50_000)
+
+    summary = run_capability_suite(
+        trials=3,
+        max_cost_usd=0.01,
+        complete_fn=complete_fn,
+        model=DEFAULT_CAPABILITY_MODEL,
+    )
+    [row] = summary["cases"]
+    assert row["trials_completed"] == 1
+    assert row["trials"][0]["ok"] is True
+    assert row["pass_at_k"] is True
+    assert row["pass_all_k"] is False
+    assert row["pass^k"] is False
+    assert summary["pass_all_k"] == 0.0
+    assert summary["pass^k"] == 0.0
 
 
 def test_capability_json_includes_partial_budget_fields(tmp_paths):
@@ -294,6 +342,26 @@ def test_capability_cli_invalid_flags_on_regression():
     )
     assert result.exit_code == 2
     assert "only to --suite capability" in result.output
+
+
+@pytest.mark.parametrize("bad", ["nan", "inf", "-inf", "-0.5"])
+def test_capability_cli_rejects_non_finite_max_cost(tmp_paths, bad):
+    _write_case(tmp_paths, "c.yaml", _capability_case(id="cap-bad-cost"))
+    result = CliRunner().invoke(
+        cli_main,
+        [
+            "eval",
+            "run",
+            "--suite",
+            "capability",
+            "--max-cost-usd",
+            bad,
+            "--trials",
+            "1",
+        ],
+    )
+    assert result.exit_code == 1
+    assert "max_cost_usd" in result.output or "Invalid golden case" in result.output
 
 
 def test_capability_cli_malformed_writes_invalid_json(tmp_paths, tmp_path):

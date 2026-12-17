@@ -176,12 +176,22 @@ def test_unparseable_yaml_fails_loudly(tmp_paths):
         (_case(layer="human"), "layer must be one of"),
         (_case(layer="critic"), "critic_reply"),
         (yaml.safe_dump({"id": "x", "title": "t"}), "expect_pass is required"),
+        (_case(expect_pass="false"), "expect_pass must be a boolean"),
+        (_case(expect_pass=1), "expect_pass must be a boolean"),
     ],
 )
 def test_malformed_cases_fail_loudly(tmp_paths, text, message):
     _write_case(tmp_paths, "bad.yaml", text)
     with pytest.raises(GoldenCaseError, match=message):
         load_golden_cases()
+
+
+def test_expect_pass_rejects_yaml_string_and_int(tmp_paths):
+    for bad in ("false", "true", 0, 1):
+        _write_case(tmp_paths, "bad.yaml", _case(expect_pass=bad))
+        with pytest.raises(GoldenCaseError, match="expect_pass must be a boolean"):
+            load_golden_cases()
+        (tmp_paths / "evals" / "golden" / "bad.yaml").unlink()
 
 
 def test_duplicate_ids_fail_loudly(tmp_paths):
