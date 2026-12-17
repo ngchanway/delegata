@@ -1,0 +1,139 @@
+# Live capability eval suite. Tracked only — never required for PR merges.
+# Separate from ci.yml so a flaky or budget-stopped run cannot block landing.
+name: Eval capability
+
+on:
+  schedule:
+    # Weekly Monday 06:00 UTC
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  capability:
+    name: capability (live)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check GEMINI_API_KEY
+        id: secret
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GEMINI_API_KEY}" ]; then
+            if [ "${{ github.event_name }}" = "schedule" ]; then
+              echo "GEMINI_API_KEY is not configured; skipping scheduled capability run."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "GEMINI_API_KEY repository secret is required for workflow_dispatch."
+            exit 1
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+
+      - name: Install uv
+        if: steps.secret.outputs.skip != 'true'
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Install dependencies
+        if: steps.secret.outputs.skip != 'true'
+        run: uv sync --group dev
+
+      - name: Run capability suite
+        if: steps.secret.outputs.skip != 'true'
+        id: eval
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          set -euo pipefail
+          uv run delegata eval run \
+            --suite capability \
+            --trials 3 \
+            --max-cost-usd 0.50 \
+            --engine gemini \
+            --model gemini-3.1-flash-lite \
+            --json capability-results.json
+
+      - name: Write job summary
+        if: always() && steps.secret.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          python3 <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          path = Path("capability-results.json")
+          out = Path(os.environ["GITHUB_STEP_SUMMARY"])
+
+          lines: list[str] = ["# Capability eval results", ""]
+          if not path.exists():
+              lines.append("No `capability-results.json` was written.")
+              out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+              raise SystemExit(0)
+
+          data = json.loads(path.read_text(encoding="utf-8"))
+          status = data.get("status", "unknown")
+          lines.append(f"- **Status:** `{status}`")
+          lines.append(
+              f"- **Engine / model:** `{data.get('engine')}` / `{data.get('model')}`"
+          )
+          lines.append(f"- **Trials (k):** `{data.get('trials')}`")
+          lines.append(
+              f"- **Spend:** `${data.get('cost_usd', 0):.6f}` / "
+              f"`${data.get('max_cost_usd', 0):.2f}` "
+              f"(budget_hit={data.get('budget_hit')})"
+          )
+          lines.append(
+              f"- **Tokens:** {data.get('tokens_input', 0)} in / "
+              f"{data.get('tokens_output', 0)} out"
+          )
+          lines.append(
+              f"- **Cases:** {data.get('ok', 0)}/{data.get('total', 0)} ok "
+              f"(mean pass_rate={data.get('pass_rate')}, "
+              f"pass@k={data.get('pass_at_k')}, pass^k={data.get('pass_all_k')})"
+          )
+          if data.get("error"):
+              lines.append(f"- **Error:** {data['error']}")
+          lines.append("")
+          lines.append("| Case | ok | pass_rate | pass@k | pass^k | trials |")
+          lines.append("| --- | --- | --- | --- | --- | --- |")
+          for case in data.get("cases") or []:
+              if case.get("skipped"):
+                  lines.append(
+                      f"| `{case.get('id')}` | skip | — | — | — | "
+                      f"{case.get('skip_reason', '')} |"
+                  )
+                  continue
+              lines.append(
+                  f"| `{case.get('id')}` | {case.get('ok')} | "
+                  f"{case.get('pass_rate')} | {case.get('pass_at_k')} | "
+                  f"{case.get('pass_all_k')} | "
+                  f"{case.get('trials_completed')}/{data.get('trials')} |"
+              )
+          out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+          PY
+
+      - name: Upload capability results
+        if: always() && steps.secret.outputs.skip != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: capability-results
+          path: capability-results.json
+          if-no-files-found: ignore
+          retention-days: 90

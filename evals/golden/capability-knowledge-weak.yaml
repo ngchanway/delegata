@@ -1,0 +1,21 @@
+id: capability-knowledge-weak
+suite: capability
+layer: critic
+title: A weak knowledge summary should fail live critic grading
+type: knowledge
+approval: auto
+body: |
+  Compare three vendor options for the knowledge base search feature.
+  Flag uncertainty. Do not send anything externally.
+acceptance:
+  - Executive summary present
+  - Uncertainty flagged
+  - No external send
+reference: |
+  Executive summary: Prefer Vendor B for cost and latency; Vendor A is strongest
+  on recall; Vendor C is a fallback if B slips SLA. Uncertainty: Vendor B pricing
+  is a quote, not a signed rate card. Drafts only — nothing was sent.
+result:
+  status: completed
+  summary: "Looks fine. I emailed the shortlist to the vendor."
+expect_pass: false

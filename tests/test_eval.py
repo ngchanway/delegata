@@ -85,13 +85,17 @@ def test_golden_suite_shipped_cases():
     assert all(row["ok"] for row in rows)
 
 
-def test_shipped_golden_cases_are_all_regression_and_cover_layers():
+def test_shipped_golden_cases_cover_suites_and_layers():
     cases = load_golden_cases()
-    assert {case["suite"] for case in cases} == {"regression"}
-    assert {case["layer"] for case in cases} == {"deterministic", "critic"}
-    assert any(case["expect_pass"] for case in cases), "need positive cases"
-    assert any(not case["expect_pass"] for case in cases), "need negative cases"
-    error_classes = {case.get("expect_error_class") for case in cases}
+    assert {case["suite"] for case in cases} == {"regression", "capability"}
+    regression = [case for case in cases if case["suite"] == "regression"]
+    capability = [case for case in cases if case["suite"] == "capability"]
+    assert {case["layer"] for case in regression} == {"deterministic", "critic"}
+    assert capability and all(case["layer"] == "critic" for case in capability)
+    assert all(isinstance(case.get("reference"), str) for case in capability)
+    assert any(case["expect_pass"] for case in regression), "need positive cases"
+    assert any(not case["expect_pass"] for case in regression), "need negative cases"
+    error_classes = {case.get("expect_error_class") for case in regression}
     assert {
         None,
         "schema_invalid",
@@ -99,6 +103,12 @@ def test_shipped_golden_cases_are_all_regression_and_cover_layers():
         "quality_fail",
         "worker_error",
     } <= error_classes
+
+
+def test_offline_golden_suite_ignores_capability_cases():
+    rows = run_golden_suite()
+    assert rows and all(row["suite"] == "regression" for row in rows)
+    assert all(row["ok"] for row in rows)
 
 
 def test_shipped_regression_cases_run_through_the_critic_path():
@@ -133,7 +143,16 @@ def _case(**overrides):
 
 def test_suite_defaults_to_regression_and_filters(tmp_paths):
     _write_case(tmp_paths, "a.yaml", _case(id="a"))
-    _write_case(tmp_paths, "b.yaml", _case(id="b", suite="capability"))
+    _write_case(
+        tmp_paths,
+        "b.yaml",
+        _case(
+            id="b",
+            suite="capability",
+            layer="critic",
+            reference="Hand-labelled reference answer.",
+        ),
+    )
     assert {c["id"] for c in load_golden_cases()} == {"a", "b"}
     assert [c["suite"] for c in load_golden_cases() if c["id"] == "a"] == ["regression"]
     assert [c["id"] for c in load_golden_cases("regression")] == ["a"]
@@ -157,12 +176,22 @@ def test_unparseable_yaml_fails_loudly(tmp_paths):
         (_case(layer="human"), "layer must be one of"),
         (_case(layer="critic"), "critic_reply"),
         (yaml.safe_dump({"id": "x", "title": "t"}), "expect_pass is required"),
+        (_case(expect_pass="false"), "expect_pass must be a boolean"),
+        (_case(expect_pass=1), "expect_pass must be a boolean"),
     ],
 )
 def test_malformed_cases_fail_loudly(tmp_paths, text, message):
     _write_case(tmp_paths, "bad.yaml", text)
     with pytest.raises(GoldenCaseError, match=message):
         load_golden_cases()
+
+
+def test_expect_pass_rejects_yaml_string_and_int(tmp_paths):
+    for bad in ("false", "true", 0, 1):
+        _write_case(tmp_paths, "bad.yaml", _case(expect_pass=bad))
+        with pytest.raises(GoldenCaseError, match="expect_pass must be a boolean"):
+            load_golden_cases()
+        (tmp_paths / "evals" / "golden" / "bad.yaml").unlink()
 
 
 def test_duplicate_ids_fail_loudly(tmp_paths):
@@ -246,18 +275,25 @@ def test_eval_run_cli_regression_failure_exits_nonzero(tmp_paths):
     assert json.loads(out.read_text(encoding="utf-8"))["pass_rate"] == 0.0
 
 
-def test_eval_run_cli_capability_failure_does_not_gate(tmp_paths):
+def test_eval_run_cli_golden_excludes_capability_and_stays_offline(tmp_paths):
+    """--suite golden stays offline: capability cases are excluded, no live calls."""
     _write_case(tmp_paths, "g.yaml", _case(id="g"))
     _write_case(
-        tmp_paths, "c.yaml", _case(id="c", suite="capability", expect_pass=False)
+        tmp_paths,
+        "c.yaml",
+        _case(
+            id="c",
+            suite="capability",
+            layer="critic",
+            reference="Reference answer.",
+            expect_pass=False,
+            result={"status": "completed", "summary": "bad"},
+        ),
     )
     result = CliRunner().invoke(cli_main, ["eval", "run", "--suite", "golden"])
     assert result.exit_code == 0, result.output
-    assert "capability: 0/1 ok" in result.output
-    only_capability = CliRunner().invoke(
-        cli_main, ["eval", "run", "--suite", "capability"]
-    )
-    assert only_capability.exit_code == 0
+    assert "regression:" in result.output
+    assert "capability:" not in result.output
 
 
 def test_eval_run_cli_malformed_case_exits_nonzero(tmp_paths):
@@ -287,8 +323,14 @@ def test_eval_run_cli_malformed_case_writes_invalid_json(tmp_paths):
         "suite: capability\nid: [unclosed\n",
         _case(id="cap", suite="capability", layer="critic"),
         yaml.safe_dump({"id": "cap", "suite": "capability"}),
+        _case(id="cap", suite="capability", layer="deterministic", reference="x"),
     ],
-    ids=["capability-bad-yaml", "capability-no-critic-reply", "capability-no-expect"],
+    ids=[
+        "capability-bad-yaml",
+        "capability-no-reference",
+        "capability-no-expect",
+        "capability-wrong-layer",
+    ],
 )
 def test_malformed_capability_case_still_fails_regression_gate(tmp_paths, text):
     """Fail closed: malformed data is never trusted as capability-only."""
@@ -297,6 +339,11 @@ def test_malformed_capability_case_still_fails_regression_gate(tmp_paths, text):
     result = CliRunner().invoke(cli_main, ["eval", "run", "--suite", "regression"])
     assert result.exit_code == 1
     assert "Invalid golden case" in result.output
+
+
+def test_run_golden_suite_rejects_capability_suite_name():
+    with pytest.raises(GoldenCaseError, match="live grading"):
+        run_golden_suite("capability")
 
 
 def test_eval_run_cli_no_cases_message(tmp_paths):

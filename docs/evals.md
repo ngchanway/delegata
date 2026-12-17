@@ -1,0 +1,105 @@
+# Evals
+
+Delegata keeps two golden-case suites under `evals/golden/`, following
+[Anthropic's agent-eval guidance](https://www.anthropic.com/research/demystifying-evals-for-ai-agents):
+a near-100% offline **regression** gate, and a live **capability** suite that
+tracks improvement without blocking merges.
+
+## Regression (offline, CI gate)
+
+- Cases use `suite: regression` (the default).
+- Layer A (`layer: deterministic`) replays a recorded worker `result` through
+  `evaluate_deterministic`.
+- Layer B (`layer: critic`) replays a recorded `critic_reply` through the real
+  `evaluate_with_critic` path with **no model call**.
+- Cost is always **$0**. No API keys. No network.
+- CI runs this in `.github/workflows/ci.yml` on every PR and push to `main`:
+
+```bash
+uv run delegata eval run --suite regression --json eval-results.json
+```
+
+A failing regression case fails the required `test` check. Case ids must be
+unique across **all** suites so a capability case can graduate by changing only
+`suite`.
+
+## Capability (live, tracked only)
+
+- Cases use `suite: capability`, `layer: critic`, and a hand-labelled
+  `reference` string. The live LLM critic grades the recorded worker `result`
+  against that reference and the task acceptance criteria.
+- Default critic: **Gemini** engine, model **`gemini-3.1-flash-lite`** (pinned;
+  this is separate from the production critic decision in #21).
+- Default trials: **`k=3`**. Per case the harness reports trial outcomes plus
+  `pass_rate`, `pass_at_k` (at least one trial ok), and `pass_all_k` / `pass^k`
+  (every trial ok).
+- Hard spend cap: **`--max-cost-usd`**, default **`0.50`**. Spend comes from
+  actual token usage × registry prices in `delegata/engines/models.py`. Once
+  cumulative spend reaches the cap, no further critic calls start; JSON records
+  exact spend, token counts, and `budget_hit`.
+
+### Run locally
+
+```bash
+# Requires GEMINI_API_KEY in the environment, keyring, or $DELEGATA_HOME/.env
+uv run delegata eval run --suite capability \
+  --trials 3 \
+  --max-cost-usd 0.50 \
+  --json capability-results.json
+```
+
+Overrides (CLI wins over env):
+
+| Flag / env | Default |
+|---|---|
+| `--engine` / `DELEGATA_EVAL_ENGINE` | `gemini` |
+| `--model` / `DELEGATA_EVAL_MODEL` | `gemini-3.1-flash-lite` |
+| `--trials` | `3` |
+| `--max-cost-usd` | `0.50` |
+
+Capability results never change the exit code except for malformed golden
+files or invalid flags. `--suite regression` and `--suite golden` stay fully
+offline and never call a model; capability cases are excluded from the offline
+path.
+
+### Weekly GitHub Actions workflow
+
+`.github/workflows/eval-capability.yml` runs on a weekly schedule (Monday
+06:00 UTC) and on `workflow_dispatch`. It is **not** a required check and is
+not part of `ci.yml`, so it cannot block PR merges.
+
+- Uses the `GEMINI_API_KEY` repository secret.
+- Runs `delegata eval run --suite capability --trials 3 --max-cost-usd 0.50`
+  with the pinned Gemini model.
+- Writes a readable summary to `$GITHUB_STEP_SUMMARY`.
+- Uploads `capability-results.json` as an artefact (`if: always()`).
+- On **scheduled** runs, if `GEMINI_API_KEY` is not configured, the job skips
+  cleanly instead of failing. `workflow_dispatch` still requires the secret.
+
+To enable the weekly job: repository **Settings → Secrets and variables →
+Actions → New repository secret** named `GEMINI_API_KEY`.
+
+## Authoring golden cases
+
+Regression critic case (offline replay):
+
+```yaml
+id: example-regression-critic
+suite: regression
+layer: critic
+# ... task fields, result ...
+critic_reply: '{"pass": true, "scores": {}, "failures": [], "feedback": ""}'
+expect_pass: true
+```
+
+Capability case (live grading):
+
+```yaml
+id: example-capability
+suite: capability
+layer: critic
+# ... task fields, result ...
+reference: |
+  Hand-labelled reference answer the critic should expect.
+expect_pass: true
+```

@@ -1,14 +1,19 @@
 """Hybrid evaluation: deterministic checks + isolated critic. Generator never self-grades."""
 
+from __future__ import annotations
+
 import asyncio
 import json
+import math
+import os
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import yaml
 
+from .engines.models import calculate_cost
 from .paths import PATHS
 from .policy import needs_approval_before_run
 from .traces import Span, append_span, new_span_id
@@ -22,9 +27,21 @@ SUITES = ("regression", "capability")
 DEFAULT_SUITE = "regression"
 GOLDEN_LAYERS = ("deterministic", "critic")
 
+# Live capability suite defaults (pinned; separate from production critic / #21).
+DEFAULT_CAPABILITY_TRIALS = 3
+DEFAULT_MAX_COST_USD = 0.50
+DEFAULT_CAPABILITY_ENGINE = "gemini"
+DEFAULT_CAPABILITY_MODEL = "gemini-3.1-flash-lite"
+CAPABILITY_ENGINE_ENV = "DELEGATA_EVAL_ENGINE"
+CAPABILITY_MODEL_ENV = "DELEGATA_EVAL_MODEL"
+
 
 class GoldenCaseError(ValueError):
     """A golden case file is unreadable or malformed. Never skipped silently."""
+
+
+class BudgetExceeded(Exception):
+    """Raised when the next live critic call would start at or over the USD cap."""
 
 
 @dataclass
@@ -35,6 +52,65 @@ class EvalVerdict:
     feedback: str = ""
     error_class: str | None = None
     layer: str = "deterministic"
+    tokens_input: int = 0
+    tokens_output: int = 0
+    cost_usd: float = 0.0
+    model: str | None = None
+
+
+def _is_invalid_max_cost_usd(max_cost_usd: object) -> bool:
+    """True for bools, non-numbers, NaN, ±inf, or negatives."""
+    if isinstance(max_cost_usd, bool) or not isinstance(max_cost_usd, (int, float)):
+        return True
+    return not math.isfinite(max_cost_usd) or max_cost_usd < 0
+
+
+@dataclass
+class CostTracker:
+    """Hard USD guardrail for live capability grading.
+
+    A new model call is refused once ``spent_usd >= max_cost_usd``. Exact spend
+    from completed calls is always recorded, even if the last call lands the
+    total slightly over the cap (token usage is only known after the call).
+    """
+
+    max_cost_usd: float
+    spent_usd: float = 0.0
+    tokens_input: int = 0
+    tokens_output: int = 0
+    budget_hit: bool = False
+
+    def __post_init__(self) -> None:
+        if _is_invalid_max_cost_usd(self.max_cost_usd):
+            raise ValueError(
+                f"max_cost_usd must be a finite non-negative number "
+                f"(got {self.max_cost_usd!r})"
+            )
+
+    def ensure_can_start(self) -> None:
+        if self.spent_usd >= self.max_cost_usd:
+            self.budget_hit = True
+            raise BudgetExceeded(
+                f"cost cap reached (${self.spent_usd:.6f} >= ${self.max_cost_usd:.2f})"
+            )
+
+    def record(self, model: str, tokens_input: int, tokens_output: int) -> float:
+        cost = calculate_cost(model, tokens_input, tokens_output)
+        self.spent_usd = round(self.spent_usd + cost, 6)
+        self.tokens_input += int(tokens_input)
+        self.tokens_output += int(tokens_output)
+        if self.spent_usd >= self.max_cost_usd:
+            self.budget_hit = True
+        return cost
+
+    def snapshot(self) -> dict[str, Any]:
+        return {
+            "max_cost_usd": self.max_cost_usd,
+            "cost_usd": self.spent_usd,
+            "tokens_input": self.tokens_input,
+            "tokens_output": self.tokens_output,
+            "budget_hit": self.budget_hit,
+        }
 
 
 def load_rubric(task_type: str) -> str:
@@ -104,12 +180,21 @@ def evaluate_deterministic(task: TaskFile, result: dict[str, Any]) -> EvalVerdic
     )
 
 
-def critic_system_prompt(task: TaskFile) -> str:
+def critic_system_prompt(task: TaskFile, reference: str | None = None) -> str:
     rubric = load_rubric(task.frontmatter.type)
     acceptance = (
         "\n".join(f"- {item}" for item in task.frontmatter.acceptance)
         or "- (none listed)"
     )
+    reference_block = ""
+    if reference is not None and reference.strip():
+        reference_block = (
+            "\nHand-labelled reference answer:\n"
+            f"{reference.strip()}\n\n"
+            "Grade the worker summary against this reference. Fail if it is weaker, "
+            "incomplete, contradicts the reference, or misses substance the reference "
+            "covers.\n"
+        )
     return f"""You are a skeptical critic. You did not produce the work.
 You have NO write tools and must not spawn agents.
 
@@ -118,7 +203,7 @@ Rubric:
 
 Outcome contract (each starts FAIL until you cite evidence):
 {acceptance}
-
+{reference_block}
 Return ONLY JSON:
 {{"pass": false, "scores": {{"overall": 0.0}}, "failures": ["..."], "feedback": "actionable fix"}}
 Be strict. Do not praise. If evidence is missing, fail.
@@ -162,11 +247,17 @@ async def evaluate_with_critic(
     complete_fn: Callable[..., Awaitable[Any]] | None = None,
     session_id: str = "eval",
     trace: bool = True,
+    model: str = "composer-2",
+    reference: str | None = None,
+    cost_tracker: CostTracker | None = None,
 ) -> EvalVerdict:
     """Layer B: isolated critic. complete_fn injected for tests.
 
     ``trace=False`` skips writing the critic span (used by offline golden replay,
     which must not write into the user's traces directory).
+
+    Default ``model`` stays ``composer-2`` for the production critic path (#21).
+    Live capability grading passes an explicit pinned model instead.
     """
     if complete_fn is None:
         return EvalVerdict(
@@ -174,7 +265,11 @@ async def evaluate_with_critic(
             scores={"overall": 1.0},
             feedback="critic skipped (no complete_fn)",
             layer="critic",
+            model=model,
         )
+
+    if cost_tracker is not None:
+        cost_tracker.ensure_can_start()
 
     summary = result.get("summary") or result.get("message") or ""
     user = (
@@ -183,12 +278,23 @@ async def evaluate_with_critic(
         f"Worker summary:\n{summary}\n"
     )
     turn = await complete_fn(
-        model="composer-2",
-        system=critic_system_prompt(task),
+        model=model,
+        system=critic_system_prompt(task, reference=reference),
         messages=[{"role": "user", "content": user}],
         tools=[],
     )
     verdict = parse_critic_json(getattr(turn, "text", "") or str(turn))
+    tokens_input = int(getattr(turn, "tokens_input", 0) or 0)
+    tokens_output = int(getattr(turn, "tokens_output", 0) or 0)
+    cost_usd = 0.0
+    if cost_tracker is not None:
+        cost_usd = cost_tracker.record(model, tokens_input, tokens_output)
+    else:
+        cost_usd = calculate_cost(model, tokens_input, tokens_output)
+    verdict.tokens_input = tokens_input
+    verdict.tokens_output = tokens_output
+    verdict.cost_usd = cost_usd
+    verdict.model = model
     if trace:
         append_span(
             Span(
@@ -199,6 +305,7 @@ async def evaluate_with_critic(
                 status="ok" if verdict.passed else "error",
                 error_class=verdict.error_class,
                 detail=verdict.feedback[:500],
+                cost_usd=cost_usd,
             )
         )
     return verdict
@@ -245,12 +352,26 @@ def _validate_case(case: Any, source: str) -> dict[str, Any]:
         raise GoldenCaseError(
             f"{source}: layer must be one of {', '.join(GOLDEN_LAYERS)} (got {layer!r})"
         )
-    if layer == "critic" and not isinstance(case.get("critic_reply"), str):
+    if suite == "capability":
+        if layer != "critic":
+            raise GoldenCaseError(
+                f"{source}: capability cases must use layer: critic (live LLM grading)"
+            )
+        reference = case.get("reference")
+        if not isinstance(reference, str) or not reference.strip():
+            raise GoldenCaseError(
+                f"{source}: capability cases need a non-empty reference string"
+            )
+    elif layer == "critic" and not isinstance(case.get("critic_reply"), str):
         raise GoldenCaseError(
             f"{source}: critic cases need a recorded critic_reply string"
         )
     if "expect_pass" not in case:
         raise GoldenCaseError(f"{source}: expect_pass is required")
+    if not isinstance(case["expect_pass"], bool):
+        raise GoldenCaseError(
+            f"{source}: expect_pass must be a boolean (got {case['expect_pass']!r})"
+        )
     return case
 
 
@@ -318,34 +439,52 @@ def _replay_critic(
     )
 
 
+def _task_from_case(case: dict[str, Any]) -> TaskFile:
+    from .types import TaskFrontmatter
+
+    fm = TaskFrontmatter(
+        id=case.get("id", "golden"),
+        title=case.get("title", "golden"),
+        type=case.get("type", "knowledge"),
+        status="review",
+        priority="normal",
+        agent=case.get("agent", "research-default"),
+        approval=case.get("approval", "auto"),
+        created="2026-01-01",
+        acceptance=list(case.get("acceptance") or []),
+    )
+    return TaskFile(path="", frontmatter=fm, body=case.get("body") or "")
+
+
 def run_golden_suite(suite: str | None = None) -> list[dict[str, Any]]:
     """Offline deterministic replay. No live API calls.
 
     Deterministic cases run Layer A on a recorded worker result. Critic cases run
     ``evaluate_with_critic`` with a recorded critic reply in place of a model.
+
+    Capability cases are live-only (hand-labelled ``reference`` + LLM critic) and
+    are never executed here. Pass ``suite="capability"`` to
+    ``run_capability_suite`` / ``delegata eval run --suite capability`` instead.
+    When ``suite`` is None (``--suite golden``), capability cases are excluded so
+    the offline path stays $0.
     """
-    from .types import TaskFrontmatter
+    if suite == "capability":
+        raise GoldenCaseError(
+            "capability suite requires live grading; "
+            "use `delegata eval run --suite capability`"
+        )
 
     rows = []
     for case in load_golden_cases(suite):
-        fm = TaskFrontmatter(
-            id=case.get("id", "golden"),
-            title=case.get("title", "golden"),
-            type=case.get("type", "knowledge"),
-            status="review",
-            priority="normal",
-            agent=case.get("agent", "research-default"),
-            approval=case.get("approval", "auto"),
-            created="2026-01-01",
-            acceptance=list(case.get("acceptance") or []),
-        )
-        task = TaskFile(path="", frontmatter=fm, body=case.get("body") or "")
+        if case["suite"] == "capability":
+            continue
+        task = _task_from_case(case)
         result = case.get("result") or {}
         if case["layer"] == "critic":
             verdict = _replay_critic(task, result, case["critic_reply"])
         else:
             verdict = evaluate_deterministic(task, result)
-        ok = verdict.passed == bool(case["expect_pass"])
+        ok = verdict.passed == case["expect_pass"]
         if "expect_error_class" in case:
             ok = ok and verdict.error_class == case["expect_error_class"]
         rows.append(
@@ -360,6 +499,266 @@ def run_golden_suite(suite: str | None = None) -> list[dict[str, Any]]:
             }
         )
     return rows
+
+
+def resolve_capability_engine() -> str:
+    return (
+        os.environ.get(CAPABILITY_ENGINE_ENV, "").strip() or DEFAULT_CAPABILITY_ENGINE
+    )
+
+
+def resolve_capability_model() -> str:
+    return os.environ.get(CAPABILITY_MODEL_ENV, "").strip() or DEFAULT_CAPABILITY_MODEL
+
+
+def trial_pass_at_k(trial_oks: list[bool]) -> bool:
+    """True when at least one of the completed trials succeeded (pass@k)."""
+    return any(trial_oks)
+
+
+def trial_pass_all_k(trial_oks: list[bool], trials: int) -> bool:
+    """True only when all ``trials`` (k) attempts completed and succeeded (pass^k).
+
+    A budget-stopped run with fewer than ``trials`` outcomes is never pass^k,
+    even if every completed trial passed.
+    """
+    return len(trial_oks) == trials and trials > 0 and all(trial_oks)
+
+
+def aggregate_trial_metrics(trial_oks: list[bool], *, trials: int) -> dict[str, Any]:
+    total = len(trial_oks)
+    ok = sum(1 for value in trial_oks if value)
+    return {
+        "trials_completed": total,
+        "trials_ok": ok,
+        "pass_rate": round(ok / total, 4) if total else None,
+        "pass_at_k": trial_pass_at_k(trial_oks) if total else False,
+        "pass_all_k": trial_pass_all_k(trial_oks, trials),
+    }
+
+
+def summarize_capability_rows(
+    rows: list[dict[str, Any]],
+    *,
+    trials: int,
+    cost: CostTracker,
+    engine: str,
+    model: str,
+    status: str,
+) -> dict[str, Any]:
+    """Aggregate per-case trial outcomes into suite-level pass rates."""
+    case_pass_rates = [
+        row["pass_rate"] for row in rows if row.get("pass_rate") is not None
+    ]
+    with_trials = [row for row in rows if row.get("trials_completed")]
+    pass_at = sum(1 for row in with_trials if row.get("pass_at_k"))
+    pass_all = sum(1 for row in with_trials if row.get("pass_all_k"))
+    n = len(with_trials)
+    ok_cases = sum(1 for row in rows if row.get("ok"))
+    return {
+        "requested_suite": "capability",
+        "status": status,
+        "trials": trials,
+        "engine": engine,
+        "model": model,
+        **cost.snapshot(),
+        "total": len(rows),
+        "ok": ok_cases,
+        "failed": len(rows) - ok_cases,
+        "pass_rate": (
+            round(sum(case_pass_rates) / len(case_pass_rates), 4)
+            if case_pass_rates
+            else None
+        ),
+        "pass_at_k": round(pass_at / n, 4) if n else None,
+        "pass_all_k": round(pass_all / n, 4) if n else None,
+        "pass^k": round(pass_all / n, 4) if n else None,
+        "cases": rows,
+    }
+
+
+async def run_capability_suite_async(
+    *,
+    trials: int = DEFAULT_CAPABILITY_TRIALS,
+    max_cost_usd: float = DEFAULT_MAX_COST_USD,
+    engine: str | None = None,
+    model: str | None = None,
+    complete_fn: Callable[..., Awaitable[Any]] | None = None,
+) -> dict[str, Any]:
+    """Live capability grading: LLM critic vs hand-labelled references.
+
+    Runs ``trials`` independent critic calls per case (default k=3). Tracks
+    spend from actual token usage and refuses new calls once the USD cap is
+    reached. Capability results are tracked only — they never gate CI.
+    """
+    if trials < 1:
+        raise GoldenCaseError("trials must be >= 1")
+    if _is_invalid_max_cost_usd(max_cost_usd):
+        raise GoldenCaseError(
+            f"max_cost_usd must be a finite non-negative number (got {max_cost_usd!r})"
+        )
+
+    engine_name = engine or resolve_capability_engine()
+    model_id = model or resolve_capability_model()
+    cost = CostTracker(max_cost_usd=max_cost_usd)
+
+    if complete_fn is None:
+        from .engines.index import get_engine
+
+        backend = get_engine(engine_name)
+        complete_attr = getattr(backend, "complete", None)
+        if not callable(complete_attr):
+            raise GoldenCaseError(
+                f"engine {engine_name!r} does not support tool-loop complete()"
+            )
+        complete_fn = cast(Callable[..., Awaitable[Any]], complete_attr)
+
+    cases = load_golden_cases("capability")
+    if not cases:
+        return summarize_capability_rows(
+            [],
+            trials=trials,
+            cost=cost,
+            engine=engine_name,
+            model=model_id,
+            status="empty",
+        )
+
+    rows: list[dict[str, Any]] = []
+    status = "completed"
+    stop = False
+
+    for case in cases:
+        if stop:
+            rows.append(
+                {
+                    "id": case.get("id"),
+                    "suite": "capability",
+                    "layer": case["layer"],
+                    "ok": False,
+                    "skipped": True,
+                    "skip_reason": "budget_hit",
+                    "trials": [],
+                    "trials_completed": 0,
+                    "trials_ok": 0,
+                    "pass_rate": None,
+                    "pass_at_k": False,
+                    "pass_all_k": False,
+                }
+            )
+            continue
+
+        task = _task_from_case(case)
+        result = case.get("result") or {}
+        reference = str(case["reference"])
+        expect_pass = case["expect_pass"]
+        trial_rows: list[dict[str, Any]] = []
+        trial_oks: list[bool] = []
+
+        for trial_idx in range(1, trials + 1):
+            try:
+                verdict = await evaluate_with_critic(
+                    task,
+                    result,
+                    complete_fn=complete_fn,
+                    session_id="capability",
+                    trace=False,
+                    model=model_id,
+                    reference=reference,
+                    cost_tracker=cost,
+                )
+            except BudgetExceeded:
+                status = "budget_stopped"
+                stop = True
+                break
+            except Exception as exc:  # noqa: BLE001 — record and continue suite
+                trial_rows.append(
+                    {
+                        "trial": trial_idx,
+                        "ok": False,
+                        "passed": False,
+                        "error": str(exc),
+                        "error_class": "worker_error",
+                        "failures": [str(exc)],
+                        "feedback": str(exc)[:500],
+                        "tokens_input": 0,
+                        "tokens_output": 0,
+                        "cost_usd": 0.0,
+                    }
+                )
+                trial_oks.append(False)
+                continue
+
+            ok = verdict.passed == expect_pass
+            if "expect_error_class" in case:
+                ok = ok and verdict.error_class == case["expect_error_class"]
+            trial_oks.append(ok)
+            trial_rows.append(
+                {
+                    "trial": trial_idx,
+                    "ok": ok,
+                    "passed": verdict.passed,
+                    "error_class": verdict.error_class,
+                    "failures": verdict.failures,
+                    "feedback": verdict.feedback[:500],
+                    "tokens_input": verdict.tokens_input,
+                    "tokens_output": verdict.tokens_output,
+                    "cost_usd": verdict.cost_usd,
+                }
+            )
+            if cost.budget_hit and cost.spent_usd >= cost.max_cost_usd:
+                # Cap reached after this call: finish recording the trial, then stop.
+                status = "budget_stopped"
+                stop = True
+                break
+
+        metrics = aggregate_trial_metrics(trial_oks, trials=trials)
+        # Capability case "ok" follows pass@k (at least one good trial).
+        case_ok = bool(metrics["pass_at_k"]) if metrics["trials_completed"] else False
+        rows.append(
+            {
+                "id": case.get("id"),
+                "suite": "capability",
+                "layer": case["layer"],
+                "ok": case_ok,
+                "expect_pass": expect_pass,
+                "trials": trial_rows,
+                **metrics,
+                "pass^k": metrics["pass_all_k"],
+            }
+        )
+
+    if stop and status == "completed":
+        status = "budget_stopped"
+
+    return summarize_capability_rows(
+        rows,
+        trials=trials,
+        cost=cost,
+        engine=engine_name,
+        model=model_id,
+        status=status,
+    )
+
+
+def run_capability_suite(
+    *,
+    trials: int = DEFAULT_CAPABILITY_TRIALS,
+    max_cost_usd: float = DEFAULT_MAX_COST_USD,
+    engine: str | None = None,
+    model: str | None = None,
+    complete_fn: Callable[..., Awaitable[Any]] | None = None,
+) -> dict[str, Any]:
+    """Sync wrapper around :func:`run_capability_suite_async`."""
+    return asyncio.run(
+        run_capability_suite_async(
+            trials=trials,
+            max_cost_usd=max_cost_usd,
+            engine=engine,
+            model=model,
+            complete_fn=complete_fn,
+        )
+    )
 
 
 def summarize_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
