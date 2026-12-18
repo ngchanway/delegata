@@ -44,6 +44,43 @@ jobs:
           fi
           echo "skip=false" >> "$GITHUB_OUTPUT"
 
+      - name: Download prior week capability results
+        if: steps.secret.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p prior-capability
+          # Iterate recent successful runs until one actually has the artefact
+          # (skip successful runs that never uploaded, e.g. missing secret path).
+          prior_runs="$(
+            gh run list \
+              --workflow "${{ github.workflow }}" \
+              --branch "${{ github.event.repository.default_branch }}" \
+              --status success \
+              --limit 20 \
+              --json databaseId \
+              --jq "map(select(.databaseId != ${{ github.run_id }})) | .[].databaseId" \
+            || true
+          )"
+          found=""
+          for prior_run in ${prior_runs}; do
+            rm -rf prior-capability/*
+            if gh run download "${prior_run}" \
+              --name capability-results \
+              --dir prior-capability 2>/dev/null \
+              && [ -f prior-capability/capability-results.json ]; then
+              echo "Downloaded prior capability-results from run ${prior_run}"
+              found=1
+              break
+            fi
+            echo "No capability-results artefact on prior run ${prior_run}; trying older."
+            rm -rf prior-capability/*
+          done
+          if [ -z "${found}" ]; then
+            echo "No prior capability-results artefact found (first week or empty history)."
+          fi
+
       - name: Install uv
         if: steps.secret.outputs.skip != 'true'
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -54,37 +91,6 @@ jobs:
       - name: Install dependencies
         if: steps.secret.outputs.skip != 'true'
         run: uv sync --group dev
-
-      - name: Download prior week capability results
-        if: steps.secret.outputs.skip != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          mkdir -p prior-capability
-          # Best-effort: find the latest prior successful run of this workflow
-          # with a capability-results artefact. Missing baseline is fine.
-          prior_run="$(
-            gh run list \
-              --workflow "${{ github.workflow }}" \
-              --branch "${{ github.event.repository.default_branch }}" \
-              --status success \
-              --limit 20 \
-              --json databaseId,conclusion,createdAt \
-              --jq 'map(select(.databaseId != ${{ github.run_id }})) | .[0].databaseId // empty'
-          )" || prior_run=""
-          if [ -n "${prior_run}" ]; then
-            if gh run download "${prior_run}" \
-              --name capability-results \
-              --dir prior-capability; then
-              echo "Downloaded prior capability-results from run ${prior_run}"
-            else
-              echo "No capability-results artefact on prior run ${prior_run}"
-              rm -rf prior-capability/*
-            fi
-          else
-            echo "No prior successful capability run found (first week or empty history)."
-          fi
 
       - name: Run capability suite
         if: steps.secret.outputs.skip != 'true'
@@ -109,7 +115,13 @@ jobs:
           if [ -f prior-capability/capability-results.json ]; then
             args+=(--previous prior-capability/capability-results.json)
           fi
-          uv run python scripts/format_capability_summary.py "${args[@]}"
+          # Prefer the project venv, but fall back to bare python3 so a failed
+          # `uv sync` still produces a readable step summary.
+          if command -v uv >/dev/null 2>&1 && [ -x .venv/bin/python ]; then
+            uv run python scripts/format_capability_summary.py "${args[@]}"
+          else
+            python3 scripts/format_capability_summary.py "${args[@]}"
+          fi
 
       - name: Upload capability results
         if: always() && steps.secret.outputs.skip != 'true'

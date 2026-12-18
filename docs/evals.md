@@ -38,9 +38,13 @@ unique across **all** suites so a capability case can graduate by changing only
   same model id as the production critic in `agents/critic.md`, but the
   capability harness remains a separate live suite with its own cost cap).
 - Default trials: **`k=3`**. Per case the harness reports trial outcomes plus
-  `pass_rate`, `pass_at_k` (at least one trial ok), and `pass_all_k` / `pass^k`
-  (every trial ok). Deterministic outcome cases run one real check and replicate
-  the result across the k trial slots so suite-level `pass^k` stays comparable.
+  `pass_rate` (fraction of that case's trials that passed), `pass_at_k` (at least
+  one trial ok), and `pass_all_k` / `pass^k` (every trial of k ok). Suite-level
+  **`pass^1`** is the mean per-case `pass_rate` (not `pass@k`). Example: trials
+  `[True, False, False]` → `pass_rate` / contribution to `pass^1` = `1/3`,
+  `pass@k` = true, `pass^k` = false. Deterministic outcome cases run one real
+  check and replicate the result across the k trial slots so suite-level
+  `pass^k` stays comparable.
 - Hard spend cap: **`--max-cost-usd`**, default **`0.50`**. Spend comes from
   actual token usage × registry prices in `delegata/engines/models.py`. Once
   cumulative spend reaches the cap, no further critic calls start; JSON records
@@ -83,10 +87,13 @@ not part of `ci.yml`, so it cannot block PR merges.
 - Uses the `GEMINI_API_KEY` repository secret.
 - Runs `delegata eval run --suite capability --trials 3 --max-cost-usd 0.50`
   with the pinned Gemini model.
-- Best-effort downloads the prior week's `capability-results` artefact and
-  reports week-over-week **`pass^1`** / **`pass^k`** deltas in
-  `$GITHUB_STEP_SUMMARY` (via `scripts/format_capability_summary.py`). Missing
-  baselines, empty suites, and single-trial runs are handled without crashing.
+- Best-effort downloads the prior week's `capability-results` artefact
+  (iterating recent successful runs until one actually has the artefact) and
+  reports week-over-week **`pass^1`** (mean `pass_rate`) / **`pass^k`** deltas
+  in `$GITHUB_STEP_SUMMARY` (via `scripts/format_capability_summary.py`, with a
+  bare-`python3` fallback if the venv is unavailable). Missing baselines, empty
+  suites, and single-trial runs are handled without crashing. Skipped critic
+  cases (e.g. `no_credentials`) are counted separately from failures.
 - Uploads `capability-results.json` as an artefact (`if: always()`).
 - On **scheduled** runs, if `GEMINI_API_KEY` is not configured, the job skips
   cleanly instead of failing. `workflow_dispatch` still requires the secret.

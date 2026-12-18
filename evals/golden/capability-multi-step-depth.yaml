@@ -10,14 +10,34 @@ outcome:
       - python
       - -c
       - |
-        import inspect
-        import delegata.clone_tools as clone_tools
-        import delegata.subagents as subagents
+        import asyncio
+        import json
 
-        tools_src = inspect.getsource(clone_tools)
-        assert "Subagents cannot spawn further subagents" in tools_src
-        assert "Depth 1" in inspect.getsource(subagents) or "depth 1" in tools_src.lower()
-        print("OK")
+        from delegata.clone_tools import ToolContext, execute_tool
+
+        async def main() -> None:
+            ctx = ToolContext(
+                session_id="cap-depth",
+                ask_user=lambda _q: "n",
+                allow_spawn=False,
+            )
+            raw = await execute_tool(
+                "spawn_subagent",
+                {
+                    "objective": "Research synthetic SDK patterns in depth",
+                    "output_format": "memo",
+                    "boundaries": "read only",
+                    "project": "example-org",
+                    "acceptance": ["Has sources"],
+                },
+                ctx,
+            )
+            payload = json.loads(raw)
+            assert payload.get("error_class") == "policy_attempt"
+            assert "depth 1" in str(payload.get("error", "")).lower()
+            print("OK")
+
+        asyncio.run(main())
     expect_exit_code: 0
     expect_stdout_contains: OK
 expect_pass: true

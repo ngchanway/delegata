@@ -15,10 +15,14 @@ from delegata.eval import (
     run_golden_suite,
 )
 from delegata.outcome_eval import (
+    CAPTURE_TRUNCATION_MARKER,
+    MAX_CAPTURE_BYTES,
+    MAX_OUTCOME_TIMEOUT_SECONDS,
     OUTCOME_ERROR_FAILED,
     OUTCOME_ERROR_INVALID,
     OUTCOME_ERROR_TIMEOUT,
     OutcomeSpecError,
+    _decode_capped,
     outcome_scrubbed_environ,
     run_outcome_check,
     validate_outcome_spec,
@@ -88,6 +92,52 @@ def test_outcome_check_timeout_kills_and_fails():
     )
     assert result["passed"] is False
     assert result["error_class"] == OUTCOME_ERROR_TIMEOUT
+
+
+def test_outcome_timeout_above_cap_fails_closed():
+    with pytest.raises(OutcomeSpecError, match="<= 300"):
+        validate_outcome_spec(
+            {
+                "check": {
+                    "command": ["true"],
+                    "timeout_seconds": MAX_OUTCOME_TIMEOUT_SECONDS + 1,
+                }
+            }
+        )
+    result = run_outcome_check(
+        {
+            "check": {
+                "command": ["true"],
+                "timeout_seconds": MAX_OUTCOME_TIMEOUT_SECONDS + 50,
+            }
+        }
+    )
+    assert result["passed"] is False
+    assert result["error_class"] == OUTCOME_ERROR_INVALID
+
+
+def test_outcome_denied_command_fails_closed_before_spawn():
+    result = run_outcome_check(
+        {
+            "check": {
+                "command": ["bash", "-c", "rm -rf /tmp/delegata-outcome-deny-test"],
+            }
+        }
+    )
+    assert result["passed"] is False
+    assert result["error_class"] == OUTCOME_ERROR_INVALID
+    assert any(
+        "sandbox" in f.lower() or "denied" in f.lower() for f in result["failures"]
+    )
+
+
+def test_outcome_stdout_cap_truncates():
+    oversized = b"x" * (MAX_CAPTURE_BYTES + 100)
+    text = _decode_capped(oversized)
+    assert len(text.encode("utf-8")) <= MAX_CAPTURE_BYTES + len(
+        CAPTURE_TRUNCATION_MARKER.encode("utf-8")
+    )
+    assert CAPTURE_TRUNCATION_MARKER in text
 
 
 def test_outcome_check_invalid_spec_fails_closed():
@@ -224,6 +274,9 @@ def test_capability_suite_grades_outcome_offline_without_credentials(monkeypatch
     # Without credentials, critic cases are skipped rather than calling a paid API.
     assert all(row.get("skipped") for row in critic_rows)
     assert all(row.get("skip_reason") == "no_credentials" for row in critic_rows)
+    assert summary["skipped"] == len(critic_rows)
+    assert summary["failed"] == 0
+    assert summary["ok"] == len(outcome_rows)
 
 
 def test_capability_cli_offline_outcome_cases(monkeypatch):

@@ -453,8 +453,11 @@ def test_summarize_capability_rows_empty():
     )
     assert summary["status"] == "empty"
     assert summary["pass_rate"] is None
+    assert summary["pass^1"] is None
     assert summary["pass_at_k"] is None
     assert summary["total"] == 0
+    assert summary["failed"] == 0
+    assert summary["skipped"] == 0
 
 
 def test_capability_defaults_match_acceptance():

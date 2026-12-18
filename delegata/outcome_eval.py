@@ -21,9 +21,19 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from .sandbox import scrubbed_environ
+from .sandbox import (
+    DEFAULT_DENIED_PATTERNS,
+    SandboxConfigError,
+    SandboxPolicy,
+    command_violates_sandbox,
+    load_sandbox_policy,
+    scrubbed_environ,
+)
 
 DEFAULT_OUTCOME_TIMEOUT_SECONDS = 30.0
+MAX_OUTCOME_TIMEOUT_SECONDS = 300.0
+MAX_CAPTURE_BYTES = 1 * 1024 * 1024
+CAPTURE_TRUNCATION_MARKER = "\n...[truncated]...\n"
 OUTCOME_ERROR_INVALID = "outcome_invalid"
 OUTCOME_ERROR_FAILED = "outcome_failed"
 OUTCOME_ERROR_TIMEOUT = "outcome_timeout"
@@ -114,7 +124,58 @@ def _parse_timeout(raw: object) -> float:
         raise OutcomeSpecError(
             "outcome.check.timeout_seconds must be a positive number"
         )
-    return float(raw)
+    timeout = float(raw)
+    if timeout > MAX_OUTCOME_TIMEOUT_SECONDS:
+        raise OutcomeSpecError(
+            f"outcome.check.timeout_seconds must be <= {MAX_OUTCOME_TIMEOUT_SECONDS:g}s "
+            f"(got {timeout:g})"
+        )
+    return timeout
+
+
+def _outcome_command_policy() -> SandboxPolicy:
+    """Sandbox policy for outcome checks: allow interpreters, keep denied patterns."""
+    try:
+        denied = list(load_sandbox_policy().denied_patterns)
+    except SandboxConfigError:
+        denied = list(DEFAULT_DENIED_PATTERNS)
+    runners = {
+        "python",
+        "python3",
+        "git",
+        "bash",
+        "sh",
+        "true",
+        "false",
+        "uv",
+        Path(sys.executable).name,
+    }
+    return SandboxPolicy(allowed_runners=sorted(runners), denied_patterns=denied)
+
+
+def _decode_capped(data: bytes | None, *, limit: int = MAX_CAPTURE_BYTES) -> str:
+    """Decode captured bytes, truncating past ``limit`` with a clear marker."""
+    if not data:
+        return ""
+    truncated = len(data) > limit
+    text = data[:limit].decode("utf-8", errors="replace")
+    if truncated:
+        text += CAPTURE_TRUNCATION_MARKER
+    return text
+
+
+def _drain_pipe_capped(stream: Any, *, limit: int = MAX_CAPTURE_BYTES) -> bytes:
+    """Read a pipe up to ``limit`` bytes; discard the rest so the child can exit."""
+    buf = bytearray()
+    while True:
+        chunk = stream.read(65536)
+        if not chunk:
+            break
+        if len(buf) < limit:
+            need = limit - len(buf)
+            buf.extend(chunk[:need])
+        # else: keep draining without retaining bytes
+    return bytes(buf)
 
 
 def _parse_expect_exit(raw: object) -> int:
@@ -349,13 +410,20 @@ def _run_check(
 ) -> tuple[int | None, str, str, str | None]:
     """Run check; returns (exit_code|None, stdout, stderr, error_tag).
 
-    ``error_tag`` is ``timeout`` / ``launch`` on infrastructure failure, else None.
+    ``error_tag`` is ``timeout`` / ``launch`` / ``sandbox`` on infrastructure
+    failure, else None. Captured stdout/stderr are capped at 1 MiB each.
     """
+    import threading
+
     argv = list(command)
     # Resolve bare ``python`` to the interpreter running the harness so venv
     # packages (delegata itself) stay importable under a scrubbed env.
     if argv and argv[0] in {"python", "python3"}:
         argv[0] = sys.executable
+
+    violation = command_violates_sandbox(argv, _outcome_command_policy())
+    if violation:
+        return None, "", f"sandbox violation: {violation}", "sandbox"
 
     try:
         process = subprocess.Popen(
@@ -369,19 +437,46 @@ def _run_check(
     except OSError as exc:
         return None, "", str(exc), "launch"
 
+    stdout_b = b""
+    stderr_b = b""
+    assert process.stdout is not None
+    assert process.stderr is not None
+
+    def _read_stdout() -> None:
+        nonlocal stdout_b
+        stdout_b = _drain_pipe_capped(process.stdout)
+
+    def _read_stderr() -> None:
+        nonlocal stderr_b
+        stderr_b = _drain_pipe_capped(process.stderr)
+
+    readers = [
+        threading.Thread(target=_read_stdout, daemon=True),
+        threading.Thread(target=_read_stderr, daemon=True),
+    ]
+    for thread in readers:
+        thread.start()
+
     try:
-        stdout_b, stderr_b = process.communicate(timeout=timeout)
+        process.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
         _terminate_process_group(process)
         try:
             process.wait(timeout=5)
         except subprocess.TimeoutExpired:
             pass
-        return None, "", "", "timeout"
+        for thread in readers:
+            thread.join(timeout=2)
+        return None, _decode_capped(stdout_b), _decode_capped(stderr_b), "timeout"
 
-    stdout = stdout_b.decode("utf-8", errors="replace") if stdout_b else ""
-    stderr = stderr_b.decode("utf-8", errors="replace") if stderr_b else ""
-    return process.returncode, stdout, stderr, None
+    for thread in readers:
+        thread.join(timeout=5)
+    return (
+        process.returncode,
+        _decode_capped(stdout_b),
+        _decode_capped(stderr_b),
+        None,
+    )
 
 
 def _cleanup_root(root: Path | None) -> None:
@@ -455,8 +550,12 @@ def run_outcome_check(outcome: object) -> dict[str, Any]:
                 "stdout": stdout,
                 "stderr": stderr,
             }
-        if launch_err == "launch":
-            msg = f"outcome check failed to start: {stderr or 'unknown error'}"
+        if launch_err in ("launch", "sandbox"):
+            msg = (
+                stderr
+                if launch_err == "sandbox"
+                else f"outcome check failed to start: {stderr or 'unknown error'}"
+            )
             return {
                 "ok": False,
                 "passed": False,

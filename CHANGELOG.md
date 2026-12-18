@@ -13,15 +13,19 @@ for the 0.x line. The version is the `version` field in `pyproject.toml`.
 - Evals outcome grader and expanded capability suite (#37). Golden cases gain
   `layer: outcome`: a deterministic, offline, $0 grader that materialises fixture
   files into a throwaway temp dir (optional git repo / worktree), runs a declared
-  check command with timeout + process-group cleanup + scrubbed env, and asserts
+  check command with timeout + process-group cleanup + scrubbed env (1 MiB stdout /
+  stderr cap; sandbox denied-pattern gate; timeout capped at 300s), and asserts
   exit code / stdout / expected files. Invalid specs, non-zero exits, and timeouts
   fail closed; temp dirs are always cleaned up; the real working tree is never
   modified. Capability suite grows to 15 cases (critic + outcome) covering
   approval gates, sandbox denies, spend cap, routing triage, drafts-only adapters,
-  depth-1 spawn limits, and confinement scrubbing — synthetic fixtures only. Weekly
-  capability workflow reports week-over-week `pass^1` / `pass^k` deltas (graceful
-  with no prior baseline) via `scripts/format_capability_summary.py`, keeping the
-  `$0.50` cost cap. See `docs/evals.md`.
+  depth-1 spawn limits, and confinement scrubbing — synthetic fixtures only.
+  Suite-level `pass^1` is mean per-case `pass_rate` (distinct from `pass@k`);
+  skipped critic cases are counted separately from failures. Weekly capability
+  workflow reports week-over-week `pass^1` / `pass^k` deltas (graceful with no
+  prior baseline; iterates prior runs for an artefact; summary falls back to bare
+  `python3`) via `scripts/format_capability_summary.py`, keeping the `$0.50` cost
+  cap. See `docs/evals.md`.
 - Cost and observability (#36): Anthropic prompt caching (`cache_control: ephemeral`) on the
   clone's stable system prompt block and tool definitions; `Span` records
   `cache_creation_input_tokens` / `cache_read_input_tokens` (default 0 for old JSONL); cost math

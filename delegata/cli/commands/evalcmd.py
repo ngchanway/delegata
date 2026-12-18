@@ -325,9 +325,11 @@ def _run_capability(
     pass_rate = summary.get("pass_rate")
     pass_at = summary.get("pass_at_k")
     pass_all = summary.get("pass_all_k")
+    skipped = summary.get("skipped", 0)
     click.echo(
-        f"\ncapability: {summary['ok']}/{summary['total']} cases ok "
-        f"(mean pass_rate {pass_rate if pass_rate is not None else 'n/a'}, "
+        f"\ncapability: {summary['ok']}/{summary['total']} cases ok, "
+        f"{summary.get('failed', 0)} failed, {skipped} skipped "
+        f"(mean pass_rate / pass^1 {pass_rate if pass_rate is not None else 'n/a'}, "
         f"pass@k {pass_at if pass_at is not None else 'n/a'}, "
         f"pass^k {pass_all if pass_all is not None else 'n/a'})"
     )

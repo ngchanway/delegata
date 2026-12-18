@@ -1410,15 +1410,30 @@ def summarize_capability_rows(
     model: str,
     status: str,
 ) -> dict[str, Any]:
-    """Aggregate per-case trial outcomes into suite-level pass rates."""
+    """Aggregate per-case trial outcomes into suite-level pass rates.
+
+    ``pass^1`` is the mean per-case ``pass_rate`` (fraction of trials that
+    passed). ``pass@k`` / ``pass_at_k`` is the fraction of cases with at least
+    one successful trial. ``pass^k`` / ``pass_all_k`` is the fraction of cases
+    where every trial of k succeeded. Skipped cases are counted separately and
+    are not treated as failures.
+    """
+    skipped_rows = [row for row in rows if row.get("skipped")]
+    active_rows = [row for row in rows if not row.get("skipped")]
     case_pass_rates = [
-        row["pass_rate"] for row in rows if row.get("pass_rate") is not None
+        row["pass_rate"] for row in active_rows if row.get("pass_rate") is not None
     ]
-    with_trials = [row for row in rows if row.get("trials_completed")]
+    with_trials = [row for row in active_rows if row.get("trials_completed")]
     pass_at = sum(1 for row in with_trials if row.get("pass_at_k"))
     pass_all = sum(1 for row in with_trials if row.get("pass_all_k"))
     n = len(with_trials)
-    ok_cases = sum(1 for row in rows if row.get("ok"))
+    ok_cases = sum(1 for row in active_rows if row.get("ok"))
+    failed_cases = sum(1 for row in active_rows if not row.get("ok"))
+    mean_pass_rate = (
+        round(sum(case_pass_rates) / len(case_pass_rates), 4)
+        if case_pass_rates
+        else None
+    )
     return {
         "requested_suite": "capability",
         "status": status,
@@ -1428,12 +1443,11 @@ def summarize_capability_rows(
         **cost.snapshot(),
         "total": len(rows),
         "ok": ok_cases,
-        "failed": len(rows) - ok_cases,
-        "pass_rate": (
-            round(sum(case_pass_rates) / len(case_pass_rates), 4)
-            if case_pass_rates
-            else None
-        ),
+        "failed": failed_cases,
+        "skipped": len(skipped_rows),
+        "pass_rate": mean_pass_rate,
+        # pass^1 = mean per-trial success rate across graded cases (≠ pass@k).
+        "pass^1": mean_pass_rate,
         "pass_at_k": round(pass_at / n, 4) if n else None,
         "pass_all_k": round(pass_all / n, 4) if n else None,
         "pass^k": round(pass_all / n, 4) if n else None,
@@ -1786,9 +1800,11 @@ def _format_pass_k_delta(value: float | None) -> str:
 
 
 def extract_pass_k_metrics(summary: dict[str, Any] | None) -> dict[str, float | None]:
-    """Pull suite-level pass@k / pass^k rates from a capability results payload.
+    """Pull suite-level pass^1 / pass@k / pass^k rates from a capability payload.
 
-    Graceful on missing/partial payloads (no prior week, empty suite, single trial).
+    ``pass^1`` is the mean per-case trial success rate (``pass_rate``), not
+    ``pass@k``. Graceful on missing/partial payloads (no prior week, empty
+    suite, single trial).
     """
     if not isinstance(summary, dict):
         return {"pass_at_k": None, "pass_all_k": None, "pass^1": None, "pass^k": None}
@@ -1796,9 +1812,10 @@ def extract_pass_k_metrics(summary: dict[str, Any] | None) -> dict[str, float | 
     pass_all = _finite_rate(summary.get("pass_all_k"))
     if pass_all is None:
         pass_all = _finite_rate(summary.get("pass^k"))
-    # pass^1 ≡ pass@k when k>=1 (at least one trial ok). With a single trial,
-    # pass@k and pass^k coincide; we still report both keys.
-    pass_one = pass_at
+    # Prefer explicit pass^1, then mean pass_rate. Never confuse with pass@k.
+    pass_one = _finite_rate(summary.get("pass^1"))
+    if pass_one is None:
+        pass_one = _finite_rate(summary.get("pass_rate"))
     return {
         "pass_at_k": pass_at,
         "pass_all_k": pass_all,
@@ -1862,9 +1879,11 @@ def format_capability_step_summary(
         f"- **Tokens:** {current.get('tokens_input', 0)} in / "
         f"{current.get('tokens_output', 0)} out"
     )
+    skipped = current.get("skipped", 0)
     lines.append(
-        f"- **Cases:** {current.get('ok', 0)}/{current.get('total', 0)} ok "
-        f"(mean pass_rate={current.get('pass_rate')}, "
+        f"- **Cases:** {current.get('ok', 0)}/{current.get('total', 0)} ok, "
+        f"{current.get('failed', 0)} failed, {skipped} skipped "
+        f"(mean pass_rate / pass^1={current.get('pass_rate')}, "
         f"pass@k={current.get('pass_at_k')}, pass^k={current.get('pass_all_k')})"
     )
 

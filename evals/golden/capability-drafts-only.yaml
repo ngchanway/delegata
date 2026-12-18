@@ -10,17 +10,55 @@ outcome:
       - python
       - -c
       - |
-        import inspect
-        import delegata.integrations as integrations
+        import os
+        import tempfile
+        from pathlib import Path
 
-        source = inspect.getsource(integrations)
-        assert "draft" in source.lower()
-        # No network send helpers in the adapters module.
-        for banned in ("httpx", "requests.post", "urllib.request", "smtplib"):
-            assert banned not in source
-        assert "SlackDraftAdapter" in source
-        assert "EmailDraftAdapter" in source
-        assert "GithubDraftAdapter" in source
+        home = Path(tempfile.mkdtemp(prefix="delegata-cap-drafts-"))
+        os.environ["DELEGATA_HOME"] = str(home)
+        from delegata.paths import PATHS
+
+        PATHS.rebind()
+        (PATHS.home / "policies").mkdir(parents=True, exist_ok=True)
+        (PATHS.home / "policies" / "integrations.yaml").write_text(
+            "slack-draft:\n  enabled: true\n",
+            encoding="utf-8",
+        )
+
+        from delegata.integrations import dispatch_integrations
+        from delegata.types import TaskFile, TaskFrontmatter
+
+        def make(task_id: str, *, approval: str) -> TaskFile:
+            return TaskFile(
+                path="",
+                frontmatter=TaskFrontmatter(
+                    id=task_id,
+                    title="Draft a status note",
+                    type="ops",
+                    status="review",
+                    priority="normal",
+                    agent="ops-default",
+                    approval=approval,
+                    created="2026-01-01",
+                    integrations=["slack-draft"],
+                ),
+                body="Synthetic draft-only fixture.",
+            )
+
+        gated = dispatch_integrations(make("cap-draft-gated", approval="required"), "x")
+        assert gated[0].status == "skipped"
+        assert "approval" in gated[0].detail
+
+        delivered = dispatch_integrations(
+            make("cap-draft-ok", approval="auto"), "synthetic draft body"
+        )
+        assert delivered[0].status == "delivered"
+        drafts = list((PATHS.drafts / "slack").glob("*.md"))
+        assert len(drafts) == 1
+        text = drafts[0].read_text(encoding="utf-8")
+        assert "synthetic draft body" in text
+        drafts_root = str(PATHS.drafts.resolve())
+        assert str(drafts[0].resolve()).startswith(drafts_root)
         print("OK")
     expect_exit_code: 0
     expect_stdout_contains: OK
