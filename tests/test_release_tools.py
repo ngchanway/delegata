@@ -41,14 +41,15 @@ def test_cli_version_matches_pyproject():
     assert version in result.output
 
 
-def test_extract_real_changelog_for_v0_2_0(tmp_path: Path):
+def test_extract_real_changelog_for_current_version(tmp_path: Path):
+    version = _pyproject_version()
     out = tmp_path / "notes.md"
     result = subprocess.run(
         [
             sys.executable,
             str(SCRIPT),
             "--tag",
-            "v0.2.0",
+            f"v{version}",
             "--pyproject",
             str(REPO_ROOT / "pyproject.toml"),
             "--changelog",
@@ -62,10 +63,11 @@ def test_extract_real_changelog_for_v0_2_0(tmp_path: Path):
     )
     assert result.returncode == 0, result.stderr
     notes = out.read_text(encoding="utf-8")
-    assert "Automated GitHub Release workflow" in notes
-    assert "delegata --version" in notes
-    assert "## [0.2.0]" not in notes  # body only, no heading
+    assert "Local SQLite FTS5 memory search" in notes
+    assert "Installable wheel and PyPI Trusted Publishing" in notes
+    assert f"## [{version}]" not in notes  # body only, no heading
     assert "## [Unreleased]" not in notes
+    assert "## [0.2.0]" not in notes
     assert "## [0.1.0]" not in notes
 
 

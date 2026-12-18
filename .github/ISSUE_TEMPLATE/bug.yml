@@ -8,7 +8,7 @@ body:
     attributes:
       label: Version
       description: Output of `delegata --version` (or the git revision if the CLI is unavailable).
-      placeholder: delegata, version 0.2.0
+      placeholder: delegata, version 0.3.0
     validations:
       required: true
   - type: input

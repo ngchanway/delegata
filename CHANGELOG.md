@@ -8,6 +8,8 @@ for the 0.x line. The version is the `version` field in `pyproject.toml`.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-18
+
 ### Added
 
 - Local SQLite FTS5 memory search (#39). `delegata memory search "<query>"` and the
@@ -79,6 +81,8 @@ for the 0.x line. The version is the `version` field in `pyproject.toml`.
 - `RELEASING.md` documents PyPI Trusted Publisher setup (`ngchanway/delegata`, workflow
   `release.yml`, environment `pypi`) and replaces the earlier “PyPI is not yet supported” note.
 - README quick start features `uv tool install delegata` (and the git URL until v0.3.0 is on PyPI).
+- Upgrade `anthropic` from 2.17.0 to 2.20.0, `openai` from 3.63.0 to 3.66.0,
+  `google-genai` from 3.7.0 to 3.9.0, and `ruff` from 0.17.6 to 0.17.7 (#47).
 
 ## [0.2.0] - 2026-12-17
 
@@ -255,6 +259,7 @@ execution, scheduler daemon).
 5. Optionally store your key under `GEMINI_API_KEY` (the old
    `ANTIGRAVITY_API_KEY` is still read as a fallback).
 
-[Unreleased]: https://github.com/ngchanway/delegata/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/ngchanway/delegata/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/ngchanway/delegata/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/ngchanway/delegata/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/ngchanway/delegata/releases/tag/v0.1.0
