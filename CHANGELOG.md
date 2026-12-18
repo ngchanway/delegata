@@ -10,6 +10,13 @@ for the 0.x line. The version is the `version` field in `pyproject.toml`.
 
 ### Added
 
+- Local SQLite FTS5 memory search (#39). `delegata memory search "<query>"` and the
+  read-only clone tool `search_memory` index `memory/`, `work/`, `runs/`, and session
+  summaries under `$DELEGATA_HOME` (stdlib `sqlite3` only — no vector DB or embedding
+  APIs). `delegata memory reindex` / `--rebuild` rebuilds on demand; missing or corrupt
+  index files recover without crashing. Confidential tasks and sensitive terms match the
+  Telegram redactor (fail-closed: excluded from the index and from returned snippets).
+  Malformed FTS5 queries return a clean error. See `docs/architecture.md`.
 - Evals outcome grader and expanded capability suite (#37). Golden cases gain
   `layer: outcome`: a deterministic, offline, $0 grader that materialises fixture
   files into a throwaway temp dir (optional git repo / worktree), runs a declared
@@ -51,6 +58,10 @@ for the 0.x line. The version is the `version` field in `pyproject.toml`.
 
 ### Fixed
 
+- Memory FTS5 review follow-ups (#39 / PR #46): unique per-call temp files for concurrent
+  `rebuild_index()`; skip sensitive titles/filenames before indexing; refuse state dirs that
+  symlink outside `$DELEGATA_HOME`; encode SQLite URIs via `Path.as_uri()` so `#`/`?`/`%` in
+  home work; cap `search_memory` clone-tool limit and hit text length.
 - OS sandbox hardening on #35 / PR #44: empty, comment-only, or `mode: null` `sandbox.yaml`
   files fail closed when present; `bwrap` gains `--unshare-pid` / `--unshare-ipc` and a `--`
   separator before the runner argv; local runners start in a new process group and are

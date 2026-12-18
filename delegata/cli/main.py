@@ -8,6 +8,7 @@ from .commands.doctor import doctor
 from .commands.engines import engines
 from .commands.evalcmd import eval, improve, traces
 from .commands.initcmd import init_cmd
+from .commands.memory import memory
 from .commands.observe import audit, briefing, runs, stats
 from .commands.policy import policy
 from .commands.projects import projects
@@ -43,6 +44,7 @@ main.add_command(stats)
 main.add_command(runs)
 main.add_command(briefing)
 main.add_command(audit)
+main.add_command(memory)
 main.add_command(daemon)
 main.add_command(telegram)
 main.add_command(chat)
