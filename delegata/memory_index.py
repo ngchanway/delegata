@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import tempfile
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -136,13 +137,50 @@ def _is_withheld(text: str) -> bool:
     return text == _redact_module().GENERIC_WITHHELD
 
 
-def _confined_files(root: Path, pattern: str = "*.md") -> list[Path]:
-    """List files under ``root``, refusing symlink / traversal escapes."""
+def _any_sensitive(*parts: str) -> bool:
+    """True when any non-empty part triggers the Telegram redactor."""
+    for part in parts:
+        if part and _contains_sensitive(part):
+            return True
+    return False
+
+
+def _home_resolved() -> Path | None:
+    try:
+        return PATHS.home.resolve()
+    except OSError:
+        return None
+
+
+def _allowed_state_root(root: Path, state_name: str) -> Path | None:
+    """Resolve ``root`` when it is safe to index; otherwise ``None``.
+
+    Production state dirs must resolve under ``$DELEGATA_HOME`` so a top-level
+    symlink (e.g. ``memory`` → ``/elsewhere``) is refused. Tests that redirect
+    ``PATHS.<name>`` keep confinement to that redirected tree only.
+    """
     try:
         root_resolved = root.resolve()
     except OSError:
-        return []
+        return None
     if not root_resolved.is_dir():
+        return None
+    home = _home_resolved()
+    if home is None:
+        return None
+    if PATHS.is_redirected(state_name):
+        return root_resolved
+    if not root_resolved.is_relative_to(home):
+        return None
+    return root_resolved
+
+
+def _confined_files(
+    root: Path, *, state_name: str, pattern: str = "*.md"
+) -> list[Path]:
+    """List files under ``root``, refusing symlink / traversal escapes."""
+    root_resolved = _allowed_state_root(root, state_name)
+    if root_resolved is None:
         return []
     try:
         candidates = sorted(root_resolved.glob(pattern))
@@ -175,15 +213,20 @@ def _read_text(path: Path) -> str | None:
         return None
 
 
+def _sqlite_ro_uri(path: Path) -> str:
+    """Read-only SQLite URI that survives ``#``, ``?``, and ``%`` in the path."""
+    return f"{path.resolve().as_uri()}?mode=ro"
+
+
 def _collect_memory() -> list[IndexDocument]:
     docs: list[IndexDocument] = []
-    for path in _confined_files(PATHS.memory):
+    for path in _confined_files(PATHS.memory, state_name="memory"):
         text = _read_text(path)
         if text is None:
             continue
-        if _contains_sensitive(text):
-            continue
         title = path.stem
+        if _any_sensitive(text, title, path.name):
+            continue
         docs.append(
             IndexDocument(
                 kind="memory",
@@ -197,12 +240,14 @@ def _collect_memory() -> list[IndexDocument]:
 
 def _collect_work() -> list[IndexDocument]:
     docs: list[IndexDocument] = []
+    work_root = _allowed_state_root(PATHS.work, "work")
+    if work_root is None:
+        return docs
     for task in list_work_tasks():
         if _is_confidential_task(task):
             continue
         try:
             path = Path(task.path).resolve()
-            work_root = PATHS.work.resolve()
         except OSError:
             continue
         if not path.is_relative_to(work_root):
@@ -211,7 +256,7 @@ def _collect_work() -> list[IndexDocument]:
         body = f"{title}\n{task.frontmatter.id}\n{task.body}"
         if task.frontmatter.project:
             body = f"{body}\nproject:{task.frontmatter.project}"
-        if _contains_sensitive(body):
+        if _any_sensitive(body, title, path.name):
             continue
         docs.append(
             IndexDocument(
@@ -226,9 +271,8 @@ def _collect_work() -> list[IndexDocument]:
 
 def _collect_runs() -> list[IndexDocument]:
     docs: list[IndexDocument] = []
-    try:
-        runs_root = PATHS.runs.resolve()
-    except OSError:
+    runs_root = _allowed_state_root(PATHS.runs, "runs")
+    if runs_root is None:
         return docs
     for log in list_run_logs():
         try:
@@ -244,9 +288,9 @@ def _collect_runs() -> list[IndexDocument]:
         text = _read_text(path)
         if text is None:
             continue
-        if _contains_sensitive(text):
-            continue
         title = log.run_id or log.task_id or path.stem
+        if _any_sensitive(text, title, path.name):
+            continue
         docs.append(
             IndexDocument(
                 kind="runs",
@@ -311,14 +355,14 @@ def _session_body(raw: str) -> tuple[str, str]:
 
 def _collect_sessions() -> list[IndexDocument]:
     docs: list[IndexDocument] = []
-    for path in _confined_files(PATHS.sessions):
+    for path in _confined_files(PATHS.sessions, state_name="sessions"):
         raw = _read_text(path)
         if raw is None:
             continue
         title, body = _session_body(raw)
         if not body:
             continue
-        if _contains_sensitive(body) or _contains_sensitive(title):
+        if _any_sensitive(body, title, path.name):
             continue
         docs.append(
             IndexDocument(
@@ -403,8 +447,14 @@ def rebuild_index(*, kinds: Iterable[Kind] | None = None) -> RebuildStats:
     except OSError as exc:
         raise MemoryIndexError(f"Cannot create DELEGATA_HOME: {exc}") from exc
 
-    tmp = home / f".{INDEX_NAME}.{os.getpid()}.tmp"
-    _unlink_index_files(tmp)
+    # Unique per call so concurrent rebuilds in the same process never collide.
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{INDEX_NAME}.",
+        suffix=".tmp",
+        dir=home,
+    )
+    os.close(fd)
+    tmp = Path(tmp_name)
 
     docs = collect_documents(kinds=kinds)
     try:
@@ -457,14 +507,14 @@ def _open_index(*, rebuild_if_needed: bool = True) -> sqlite3.Connection:
         path = index_path()
 
     try:
-        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        conn = sqlite3.connect(_sqlite_ro_uri(path), uri=True)
     except sqlite3.Error:
         # Corrupt or unreadable — rebuild when allowed.
         if not rebuild_if_needed:
             raise MemoryIndexError(f"Memory index unreadable: {path}") from None
         _unlink_index_files(path)
         rebuild_index()
-        conn = sqlite3.connect(f"file:{index_path()}?mode=ro", uri=True)
+        conn = sqlite3.connect(_sqlite_ro_uri(index_path()), uri=True)
 
     if not _schema_ok(conn):
         conn.close()
@@ -472,7 +522,7 @@ def _open_index(*, rebuild_if_needed: bool = True) -> sqlite3.Connection:
             raise MemoryIndexError(f"Memory index schema invalid: {path}")
         _unlink_index_files(path)
         rebuild_index()
-        conn = sqlite3.connect(f"file:{index_path()}?mode=ro", uri=True)
+        conn = sqlite3.connect(_sqlite_ro_uri(index_path()), uri=True)
         if not _schema_ok(conn):
             conn.close()
             raise MemoryIndexError("Memory index rebuild produced an invalid schema")

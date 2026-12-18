@@ -466,6 +466,20 @@ def _append_memory(args: dict[str, Any], ctx: ToolContext) -> str:
     return _json({"ok": True, "path": path})
 
 
+# Keep search_memory payloads small enough for clone context.
+SEARCH_MEMORY_LIMIT_MAX = 50
+SEARCH_MEMORY_TEXT_MAX = 240
+_SEARCH_MEMORY_TRUNCATION = "…"
+
+
+def _clip_search_text(text: str, *, max_len: int = SEARCH_MEMORY_TEXT_MAX) -> str:
+    if len(text) <= max_len:
+        return text
+    if max_len <= len(_SEARCH_MEMORY_TRUNCATION):
+        return _SEARCH_MEMORY_TRUNCATION[:max_len]
+    return text[: max_len - len(_SEARCH_MEMORY_TRUNCATION)] + _SEARCH_MEMORY_TRUNCATION
+
+
 def _search_memory(args: dict[str, Any], ctx: ToolContext) -> str:
     query = str(args.get("query") or "")
     limit_raw = args.get("limit", 20)
@@ -475,12 +489,17 @@ def _search_memory(args: dict[str, Any], ctx: ToolContext) -> str:
         return _json(
             {"error": "limit must be an integer", "error_class": "invalid_args"}
         )
+    if limit < 1:
+        return _json(
+            {"error": "limit must be >= 1", "error_class": "invalid_args", "hits": []}
+        )
+    capped = min(limit, SEARCH_MEMORY_LIMIT_MAX)
     kind = args.get("kind")
     rebuild = bool(args.get("rebuild") or False)
     try:
         hits = search_memory_index(
             query,
-            limit=limit,
+            limit=capped,
             kind=None if kind in (None, "") else str(kind),
             rebuild=rebuild,
         )
@@ -488,12 +507,19 @@ def _search_memory(args: dict[str, Any], ctx: ToolContext) -> str:
         return _json({"error": str(exc), "error_class": "invalid_query", "hits": []})
     except MemoryIndexError as exc:
         return _json({"error": str(exc), "error_class": "memory_index", "hits": []})
+    clipped = []
+    for hit in hits:
+        row = hit.to_dict()
+        row["title"] = _clip_search_text(str(row.get("title") or ""))
+        row["snippet"] = _clip_search_text(str(row.get("snippet") or ""))
+        clipped.append(row)
     return _json(
         {
             "query": query,
-            "limit": limit,
+            "limit": capped,
             "kind": kind,
-            "hits": [hit.to_dict() for hit in hits],
+            "hits": clipped,
+            "truncated": limit > SEARCH_MEMORY_LIMIT_MAX,
         }
     )
 

@@ -58,6 +58,10 @@ for the 0.x line. The version is the `version` field in `pyproject.toml`.
 
 ### Fixed
 
+- Memory FTS5 review follow-ups (#39 / PR #46): unique per-call temp files for concurrent
+  `rebuild_index()`; skip sensitive titles/filenames before indexing; refuse state dirs that
+  symlink outside `$DELEGATA_HOME`; encode SQLite URIs via `Path.as_uri()` so `#`/`?`/`%` in
+  home work; cap `search_memory` clone-tool limit and hit text length.
 - OS sandbox hardening on #35 / PR #44: empty, comment-only, or `mode: null` `sandbox.yaml`
   files fail closed when present; `bwrap` gains `--unshare-pid` / `--unshare-ipc` and a `--`
   separator before the runner argv; local runners start in a new process group and are

@@ -3,13 +3,21 @@
 from __future__ import annotations
 
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 import pytest
 import yaml
 from click.testing import CliRunner
 from delegata.cli.main import main as cli_main
-from delegata.clone_tools import TOOLS, ToolContext, execute_tool
+from delegata.clone_tools import (
+    SEARCH_MEMORY_LIMIT_MAX,
+    SEARCH_MEMORY_TEXT_MAX,
+    TOOLS,
+    ToolContext,
+    execute_tool,
+)
 from delegata.markdown import write_task_file
 from delegata.memory_index import (
     INDEX_NAME,
@@ -395,3 +403,131 @@ def test_rebuild_flag_on_search_refreshes_docs(tmp_paths):
     hits = search("beta-token", rebuild=True)
     assert hits
     assert search("alpha-token") == []
+
+
+def test_concurrent_rebuild_index_is_race_free(tmp_paths):
+    _seed_public_corpus(tmp_paths)
+    errors: list[BaseException] = []
+    barrier = threading.Barrier(4)
+
+    def worker() -> None:
+        barrier.wait(timeout=5)
+        for _ in range(15):
+            rebuild_index()
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [pool.submit(worker) for _ in range(4)]
+        for fut in as_completed(futures):
+            try:
+                fut.result()
+            except BaseException as exc:  # noqa: BLE001 — collect all failures
+                errors.append(exc)
+
+    assert errors == []
+    stats = rebuild_index()
+    assert stats.documents >= 1
+    assert index_path().is_file()
+    assert search("maple-notebook")
+    assert search("cedar-bridge")
+
+
+def test_sensitive_filename_leaves_zero_bytes_in_sqlite(tmp_paths):
+    secret = "secretcorp"
+    _settings(confidential_projects=[secret])
+    (PATHS.memory / f"{secret}.md").write_text(
+        "# Notes\n\nBenign body with only public-quartz words.\n",
+        encoding="utf-8",
+    )
+    (PATHS.memory / "identity.md").write_text(
+        "# Identity\n\nUses public-quartz tone.\n",
+        encoding="utf-8",
+    )
+    rebuild_index()
+    assert search(secret) == []
+    assert search("public-quartz")
+    raw = index_path().read_bytes()
+    assert secret.encode("utf-8") not in raw
+    assert secret.encode("utf-8").lower() not in raw.lower()
+
+
+def test_symlinked_state_subdir_outside_home_is_skipped(isolated_home, tmp_path):
+    """A top-level ``memory`` symlink that resolves outside home is refused."""
+    _settings()
+    outside = tmp_path / "outside-memory-tree"
+    outside.mkdir()
+    (outside / "leak.md").write_text(
+        "# Leak\n\noutside-subdir-leak-token must stay out.\n",
+        encoding="utf-8",
+    )
+    memory = PATHS.home / "memory"
+    assert not memory.exists()
+    memory.symlink_to(outside)
+    assert PATHS.memory.resolve() == outside.resolve()
+    assert not PATHS.memory.resolve().is_relative_to(PATHS.home.resolve())
+
+    (PATHS.home / "work").mkdir(exist_ok=True)
+    stats = rebuild_index()
+    assert stats.by_kind.get("memory", 0) == 0
+    assert search("outside-subdir-leak-token") == []
+    if index_path().exists():
+        assert b"outside-subdir-leak-token" not in index_path().read_bytes()
+
+
+def test_home_path_with_uri_special_characters(tmp_path, monkeypatch):
+    home = tmp_path / "home#frag?q=%20"
+    home.mkdir()
+    for name in ("memory", "work", "runs", "sessions", "projects", "logs"):
+        (home / name).mkdir()
+    monkeypatch.setenv("DELEGATA_HOME", str(home))
+    PATHS.rebind()
+    clear_cache()
+    _settings()
+    (PATHS.memory / "identity.md").write_text(
+        "# Identity\n\nUses hash-home-token notes.\n",
+        encoding="utf-8",
+    )
+    stats = rebuild_index()
+    assert stats.documents >= 1
+    hits = search("hash-home-token")
+    assert hits
+    assert index_path().is_relative_to(PATHS.home.resolve())
+
+
+@pytest.mark.asyncio
+async def test_clone_tool_search_memory_caps_limit_and_text(tmp_paths, monkeypatch):
+    from delegata import clone_tools
+    from delegata.memory_index import SearchHit
+
+    long_title = "T" * (SEARCH_MEMORY_TEXT_MAX + 40)
+    long_snip = "S" * (SEARCH_MEMORY_TEXT_MAX + 40)
+
+    def fake_search(query, *, limit=20, kind=None, rebuild=False):
+        assert limit == SEARCH_MEMORY_LIMIT_MAX
+        return [
+            SearchHit(
+                kind="memory",
+                path="memory/identity.md",
+                title=long_title,
+                snippet=long_snip,
+                rank=-1.0,
+            )
+        ]
+
+    monkeypatch.setattr(clone_tools, "search_memory_index", fake_search)
+    ctx = ToolContext(session_id="cap-sess", ask_user=lambda q: "n")
+    payload = json.loads(
+        await execute_tool(
+            "search_memory",
+            {"query": "anything", "limit": 500},
+            ctx,
+        )
+    )
+    assert "error" not in payload
+    assert payload["limit"] == SEARCH_MEMORY_LIMIT_MAX
+    assert payload["truncated"] is True
+    assert len(payload["hits"]) == 1
+    hit = payload["hits"][0]
+    assert len(hit["title"]) == SEARCH_MEMORY_TEXT_MAX
+    assert hit["title"].endswith("…")
+    assert len(hit["snippet"]) == SEARCH_MEMORY_TEXT_MAX
+    assert hit["snippet"].endswith("…")
