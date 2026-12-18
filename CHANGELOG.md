@@ -10,6 +10,13 @@ for the 0.x line. The version is the `version` field in `pyproject.toml`.
 
 ### Added
 
+- Local SQLite FTS5 memory search (#39). `delegata memory search "<query>"` and the
+  read-only clone tool `search_memory` index `memory/`, `work/`, `runs/`, and session
+  summaries under `$DELEGATA_HOME` (stdlib `sqlite3` only — no vector DB or embedding
+  APIs). `delegata memory reindex` / `--rebuild` rebuilds on demand; missing or corrupt
+  index files recover without crashing. Confidential tasks and sensitive terms match the
+  Telegram redactor (fail-closed: excluded from the index and from returned snippets).
+  Malformed FTS5 queries return a clean error. See `docs/architecture.md`.
 - Evals outcome grader and expanded capability suite (#37). Golden cases gain
   `layer: outcome`: a deterministic, offline, $0 grader that materialises fixture
   files into a throwaway temp dir (optional git repo / worktree), runs a declared

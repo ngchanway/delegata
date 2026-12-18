@@ -45,6 +45,7 @@ bash scripts/wheel_smoke.sh
 | `delegata/cli/` | Click CLI; `delegata/cli/main.py` registers commands, `delegata/cli/commands/` holds one module per command group |
 | `delegata/telegram/` | Private Telegram bot (long polling, allow-list, local voice); config under `$DELEGATA_HOME` |
 | `delegata/clone.py`, `delegata/clone_tools.py` | Lead-agent tool loop and its tools; policy is enforced inside tool handlers |
+| `delegata/memory.py`, `delegata/memory_index.py` | Markdown memory files; local SQLite FTS5 search over memory/work/runs/sessions |
 | `delegata/subagents.py` | Spawns isolated specialists (depth 1: workers never spawn workers) |
 | `delegata/tasks.py`, `delegata/markdown.py` | Task file CRUD and frontmatter parsing |
 | `delegata/run.py`, `delegata/daemon.py` | Task execution and the polling daemon |

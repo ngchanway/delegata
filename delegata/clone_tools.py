@@ -8,6 +8,13 @@ from typing import Any
 
 from .agents import list_available_agents, load_agent_profile
 from .memory import append_memory, list_memory, read_memory
+from .memory_index import (
+    InvalidQueryError,
+    MemoryIndexError,
+)
+from .memory_index import (
+    search as search_memory_index,
+)
 from .policy import needs_approval_before_run, task_blocked_by_policy
 from .skills import list_skills, load_skill
 from .status import format_status_table, summarize_by_status
@@ -154,6 +161,30 @@ TOOLS: list[dict[str, Any]] = [
                 "text": {"type": "string"},
             },
             "required": ["name", "text"],
+        },
+    },
+    {
+        "name": "search_memory",
+        "description": (
+            "Read-only FTS5 search across local memory/, work/, runs/, and "
+            "session summaries. Confidential content is excluded. Optional "
+            "kind filter: memory|work|runs|sessions."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "limit": {"type": "integer"},
+                "kind": {
+                    "type": "string",
+                    "description": "memory|work|runs|sessions",
+                },
+                "rebuild": {
+                    "type": "boolean",
+                    "description": "Rebuild the index before searching",
+                },
+            },
+            "required": ["query"],
         },
     },
     {
@@ -435,6 +466,38 @@ def _append_memory(args: dict[str, Any], ctx: ToolContext) -> str:
     return _json({"ok": True, "path": path})
 
 
+def _search_memory(args: dict[str, Any], ctx: ToolContext) -> str:
+    query = str(args.get("query") or "")
+    limit_raw = args.get("limit", 20)
+    try:
+        limit = int(limit_raw)
+    except (TypeError, ValueError):
+        return _json(
+            {"error": "limit must be an integer", "error_class": "invalid_args"}
+        )
+    kind = args.get("kind")
+    rebuild = bool(args.get("rebuild") or False)
+    try:
+        hits = search_memory_index(
+            query,
+            limit=limit,
+            kind=None if kind in (None, "") else str(kind),
+            rebuild=rebuild,
+        )
+    except InvalidQueryError as exc:
+        return _json({"error": str(exc), "error_class": "invalid_query", "hits": []})
+    except MemoryIndexError as exc:
+        return _json({"error": str(exc), "error_class": "memory_index", "hits": []})
+    return _json(
+        {
+            "query": query,
+            "limit": limit,
+            "kind": kind,
+            "hits": [hit.to_dict() for hit in hits],
+        }
+    )
+
+
 def _ask_user(args: dict[str, Any], ctx: ToolContext) -> str:
     answer = ctx.ask_user(args["question"])
     return _json({"answer": answer})
@@ -512,6 +575,7 @@ _HANDLERS: dict[str, Callable[[dict[str, Any], ToolContext], str | Awaitable[str
     "load_skill": _load_skill,
     "read_memory": _read_memory,
     "append_memory": _append_memory,
+    "search_memory": _search_memory,
     "ask_user": _ask_user,
     "spawn_subagent": _spawn_subagent,
     "wait_for_subagents": _wait_for_subagents,
