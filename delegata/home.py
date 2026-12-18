@@ -42,7 +42,8 @@ HOME_README = """\
 This directory is personal state for Delegata. It is outside the git checkout.
 
 - `memory/`, `work/`, `inbox/`, `runs/`, `sessions/`, `traces/`, `drafts/`,
-  `improvements/`, and `logs/` are yours alone.
+  `improvements/`, and `logs/` are yours alone. Local FTS5 search uses
+  `memory_index.sqlite` here (`delegata memory reindex`).
 - `agents/`, `skills/`, `policies/`, `evals/`, and `projects/` override the
   generic files shipped with the package (or repository). A file with the same
   relative path replaces the shipped copy. Extra files are added.

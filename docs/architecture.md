@@ -11,7 +11,7 @@ Delegata is a local, markdown-first Python CLI. A lead agent plans work and dele
 
 Home is chosen in this order: the `DELEGATA_HOME` environment variable, then `home:` in `$XDG_CONFIG_HOME/delegata/config.yaml` (`XDG_CONFIG_HOME` defaults to `~/.config`), then `~/.delegata`. `delegata init` creates the directory from the shipped examples. Do not point it inside the checkout (or the packaged defaults tree).
 
-**State (home only):** `inbox/`, `work/`, `runs/`, `sessions/`, `traces/`, `drafts/`, `memory/`, `improvements/`, `logs/`, `approvals.jsonl` (append-only approve/reject audit), `notifications/` (alert outbox), and `.env`.
+**State (home only):** `inbox/`, `work/`, `runs/`, `sessions/`, `traces/`, `drafts/`, `memory/`, `improvements/`, `logs/`, `approvals.jsonl` (append-only approve/reject audit), `notifications/` (alert outbox), `memory_index.sqlite` (local FTS5 search index), and `.env`.
 
 **Layered (shipped default, home file wins):** `agents/`, `skills/`, `policies/`, `evals/`, `projects/`. A same-named relative path in home replaces the shipped file. Extra files in home are added. `delegata/paths.py` (`PATHS` / `defaults_root()`) is the only place that resolves these paths.
 
@@ -85,8 +85,9 @@ Credentials resolve keyring, then `$DELEGATA_HOME/.env`, then the shell environm
 - **Capability suite** — live LLM critic vs hand-labelled references plus offline `layer: outcome` checks; multi-trial (`pass@k` / `pass^k`) with a hard USD cost cap and week-over-week `pass^k` in the weekly summary; weekly non-blocking workflow. Details: [evals.md](evals.md).
 
 ### 8. CLI (`delegata/cli/`)
-- `main.py` registers commands from `commands/` modules: init, chat, tasks, run, plan, agents, engines, config, policy, projects, doctor, observe (stats/runs/briefing/audit), daemon, telegram, eval, traces (`list` / `show` / `export --otlp-json`), improve
+- `main.py` registers commands from `commands/` modules: init, chat, tasks, run, plan, agents, engines, config, policy, projects, doctor, observe (stats/runs/briefing/audit), memory (`search` / `reindex`), daemon, telegram, eval, traces (`list` / `show` / `export --otlp-json`), improve
 - **`delegata/traces.py`** — JSONL `Span` records (tokens, cache tokens, cost); optional OTLP JSON export using GenAI semantic conventions (`gen_ai.*`), stdlib only
+- **`delegata/memory_index.py`** — stdlib SQLite FTS5 index over `memory/`, `work/`, `runs/`, and session summaries (`$DELEGATA_HOME/memory_index.sqlite`); confidential content matches the Telegram redactor (excluded fail-closed); CLI `delegata memory search|reindex` and clone tool `search_memory`
 
 ### 9. Telegram (`delegata/telegram/`)
 - Long-polling bot (`delegata telegram start`); token and allow-list in `$DELEGATA_HOME`. Task actions call the same `tasks.py` / `policy.py` paths as the CLI. Approve/reject pass `telegram:<user_id>` into the shared audit log.

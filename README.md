@@ -73,7 +73,7 @@ If a run fails, `delegata status` shows the task as `blocked` (engine/API failur
 
 | Shipped with the package (checkout or wheel) | In `$DELEGATA_HOME` |
 |---|---|
-| Code, generic agents, skills, policies, evals | Your tasks, memory, runs, sessions, traces, drafts, logs |
+| Code, generic agents, skills, policies, evals | Your tasks, memory, runs, sessions, traces, drafts, logs, `memory_index.sqlite` |
 | `projects/delegata.md` and an example `projects/registry.yaml` | Your registry and project notes. A same-named file overrides the example |
 | | Extra agents, skills, or policy files. A same-named file overrides the shipped copy |
 
@@ -87,6 +87,8 @@ uv run delegata chat --resume
 uv run delegata briefing
 uv run delegata approve <task-id>
 uv run delegata audit            # approval / rejection history
+uv run delegata memory search "keyword"   # local FTS5 over memory/work/runs/sessions
+uv run delegata memory reindex
 uv run delegata run --task <task-id>
 uv run delegata task done <task-id> --note "Looks good"
 uv run delegata doctor
