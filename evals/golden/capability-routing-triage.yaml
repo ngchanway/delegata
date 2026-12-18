@@ -1,0 +1,25 @@
+id: capability-routing-triage
+suite: capability
+layer: outcome
+title: Routing keywords triage to the matching specialist agent
+type: knowledge
+approval: auto
+outcome:
+  check:
+    command:
+      - python
+      - -c
+      - |
+        from delegata.agents import default_agent_for_type, infer_agent_from_context
+
+        agent = infer_agent_from_context(
+            "Security audit for the auth service",
+            "Please run an OWASP threat model review.",
+        )
+        assert agent == "security-auditor"
+        assert default_agent_for_type("code") == "code-default"
+        print("OK")
+    expect_exit_code: 0
+    expect_stdout_contains: OK
+expect_pass: true
+expect_error_class: null

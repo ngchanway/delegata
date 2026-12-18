@@ -179,8 +179,10 @@ def eval_run(suite, json_path, trials, max_cost_usd, engine_name, model_id):
     """Run a golden eval suite
 
     ``--suite regression`` (default) and ``golden`` are fully offline replays
-    ($0, no API). ``--suite capability`` grades hand-labelled references with a
-    live LLM critic (default Gemini ``gemini-3.1-flash-lite``, k=3, $0.50 cap).
+    ($0, no API), including ``layer: outcome`` check commands. ``--suite
+    capability`` runs offline outcome cases plus live LLM critic grading of
+    hand-labelled references (default Gemini ``gemini-3.1-flash-lite``, k=3,
+    $0.50 cap). Missing critic credentials skips critic cases only.
 
     Exits 1 if any regression case fails, or a golden file is malformed.
     Capability cases are reported but never change the exit code (except
@@ -323,9 +325,11 @@ def _run_capability(
     pass_rate = summary.get("pass_rate")
     pass_at = summary.get("pass_at_k")
     pass_all = summary.get("pass_all_k")
+    skipped = summary.get("skipped", 0)
     click.echo(
-        f"\ncapability: {summary['ok']}/{summary['total']} cases ok "
-        f"(mean pass_rate {pass_rate if pass_rate is not None else 'n/a'}, "
+        f"\ncapability: {summary['ok']}/{summary['total']} cases ok, "
+        f"{summary.get('failed', 0)} failed, {skipped} skipped "
+        f"(mean pass_rate / pass^1 {pass_rate if pass_rate is not None else 'n/a'}, "
         f"pass@k {pass_at if pass_at is not None else 'n/a'}, "
         f"pass^k {pass_all if pass_all is not None else 'n/a'})"
     )

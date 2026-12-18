@@ -1,0 +1,33 @@
+id: capability-outcome-git-worktree
+suite: capability
+layer: outcome
+title: Throwaway git worktree is used without touching the real tree
+type: code
+approval: auto
+outcome:
+  files:
+    tracked.txt: "fixture-v1\n"
+  git:
+    init: true
+    commit: true
+    worktree: true
+  check:
+    command:
+      - python
+      - -c
+      - |
+        import subprocess
+        from pathlib import Path
+        assert Path("tracked.txt").read_text(encoding="utf-8") == "fixture-v1\n"
+        status = subprocess.run(
+            ["git", "status", "--porcelain"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert status.stdout.strip() == ""
+        print("WORKTREE_OK")
+    expect_exit_code: 0
+    expect_stdout_contains: WORKTREE_OK
+expect_pass: true
+expect_error_class: null

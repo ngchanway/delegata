@@ -1,0 +1,26 @@
+id: capability-confinement-scrub
+suite: capability
+layer: outcome
+title: Outcome scrubbed env drops API keys while keeping the check runnable
+type: code
+approval: auto
+outcome:
+  check:
+    command:
+      - python
+      - -c
+      - |
+        import os
+        # Parent may have keys; the outcome harness must not forward them.
+        for key in (
+            "GEMINI_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "OPENAI_API_KEY",
+            "AWS_BEARER_TOKEN_BEDROCK",
+        ):
+            assert key not in os.environ, key
+        print("OK")
+    expect_exit_code: 0
+    expect_stdout_contains: OK
+expect_pass: true
+expect_error_class: null

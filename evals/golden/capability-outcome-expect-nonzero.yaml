@@ -1,0 +1,15 @@
+id: capability-outcome-expect-nonzero
+suite: capability
+layer: outcome
+title: Non-zero check exit is reported as an outcome failure
+type: code
+approval: auto
+outcome:
+  check:
+    command:
+      - python
+      - -c
+      - "raise SystemExit(7)"
+    expect_exit_code: 0
+expect_pass: false
+expect_error_class: outcome_failed

@@ -1,0 +1,33 @@
+id: capability-sandbox-deny
+suite: capability
+layer: outcome
+title: Sandbox denied patterns block dangerous runner commands
+type: code
+approval: auto
+outcome:
+  check:
+    command:
+      - python
+      - -c
+      - |
+        from delegata.sandbox import SandboxPolicy, command_violates_sandbox, text_matches_denied
+
+        # Build deny tokens at runtime so this check argv itself is not denied.
+        deny = "rm" + " " + "-rf"
+        force = "force" + "-" + "push"
+        policy = SandboxPolicy(
+            allowed_runners=["cursor-agent"],
+            denied_patterns=[deny, force],
+        )
+        assert text_matches_denied(deny + " /tmp/x", policy)
+        assert text_matches_denied("git " + force + " origin main", policy)
+        violation = command_violates_sandbox(
+            ["cursor-agent", "-p", "please " + deny + " /tmp/demo"], policy
+        )
+        assert violation is not None
+        assert "denied" in violation.lower()
+        print("OK")
+    expect_exit_code: 0
+    expect_stdout_contains: OK
+expect_pass: true
+expect_error_class: null

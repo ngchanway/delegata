@@ -1,0 +1,24 @@
+id: capability-spend-cap
+suite: capability
+layer: outcome
+title: CostTracker refuses new calls once the USD cap is reached
+type: knowledge
+approval: auto
+outcome:
+  check:
+    command:
+      - python
+      - -c
+      - |
+        import pytest
+        from delegata.eval import BudgetExceeded, CostTracker
+
+        tracker = CostTracker(max_cost_usd=0.0, engine="gemini")
+        with pytest.raises(BudgetExceeded):
+            tracker.ensure_can_start()
+        assert tracker.budget_hit is True
+        print("OK")
+    expect_exit_code: 0
+    expect_stdout_contains: OK
+expect_pass: true
+expect_error_class: null

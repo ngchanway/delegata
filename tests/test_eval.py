@@ -93,9 +93,21 @@ def test_shipped_golden_cases_cover_suites_and_layers():
     assert {case["suite"] for case in cases} == {"regression", "capability"}
     regression = [case for case in cases if case["suite"] == "regression"]
     capability = [case for case in cases if case["suite"] == "capability"]
-    assert {case["layer"] for case in regression} == {"deterministic", "critic"}
-    assert capability and all(case["layer"] == "critic" for case in capability)
-    assert all(isinstance(case.get("reference"), str) for case in capability)
+    assert {case["layer"] for case in regression} >= {
+        "deterministic",
+        "critic",
+        "outcome",
+    }
+    assert capability and {case["layer"] for case in capability} <= {
+        "critic",
+        "outcome",
+    }
+    assert all(
+        isinstance(case.get("reference"), str)
+        for case in capability
+        if case["layer"] == "critic"
+    )
+    assert all("outcome" in case for case in capability if case["layer"] == "outcome")
     assert any(case["expect_pass"] for case in regression), "need positive cases"
     assert any(not case["expect_pass"] for case in regression), "need negative cases"
     error_classes = {case.get("expect_error_class") for case in regression}
@@ -346,7 +358,7 @@ def test_malformed_capability_case_still_fails_regression_gate(tmp_paths, text):
 
 
 def test_run_golden_suite_rejects_capability_suite_name():
-    with pytest.raises(GoldenCaseError, match="live grading"):
+    with pytest.raises(GoldenCaseError, match="capability runner"):
         run_golden_suite("capability")
 
 

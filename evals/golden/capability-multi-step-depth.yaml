@@ -1,0 +1,44 @@
+id: capability-multi-step-depth
+suite: capability
+layer: outcome
+title: Workers cannot spawn further workers (depth-1 tool edge case)
+type: code
+approval: auto
+outcome:
+  check:
+    command:
+      - python
+      - -c
+      - |
+        import asyncio
+        import json
+
+        from delegata.clone_tools import ToolContext, execute_tool
+
+        async def main() -> None:
+            ctx = ToolContext(
+                session_id="cap-depth",
+                ask_user=lambda _q: "n",
+                allow_spawn=False,
+            )
+            raw = await execute_tool(
+                "spawn_subagent",
+                {
+                    "objective": "Research synthetic SDK patterns in depth",
+                    "output_format": "memo",
+                    "boundaries": "read only",
+                    "project": "example-org",
+                    "acceptance": ["Has sources"],
+                },
+                ctx,
+            )
+            payload = json.loads(raw)
+            assert payload.get("error_class") == "policy_attempt"
+            assert "depth 1" in str(payload.get("error", "")).lower()
+            print("OK")
+
+        asyncio.run(main())
+    expect_exit_code: 0
+    expect_stdout_contains: OK
+expect_pass: true
+expect_error_class: null

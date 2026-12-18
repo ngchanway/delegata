@@ -1,0 +1,16 @@
+id: capability-outcome-timeout
+suite: capability
+layer: outcome
+title: Outcome check timeouts fail closed
+type: code
+approval: auto
+outcome:
+  check:
+    command:
+      - python
+      - -c
+      - "import time; time.sleep(30)"
+    timeout_seconds: 0.4
+    expect_exit_code: 0
+expect_pass: false
+expect_error_class: outcome_timeout

@@ -431,7 +431,11 @@ def test_shipped_capability_cases_load_and_regression_unaffected():
         "capability-knowledge-good",
         "capability-knowledge-weak",
         "capability-code-files",
+        "capability-outcome-file-pass",
+        "capability-approval-gate",
     }
+    assert 12 <= len(capability) <= 15
+    assert {case["layer"] for case in capability} == {"critic", "outcome"}
     regression_rows = run_golden_suite("regression")
     assert all(row["suite"] == "regression" for row in regression_rows)
     assert all(row["ok"] for row in regression_rows)
@@ -449,8 +453,11 @@ def test_summarize_capability_rows_empty():
     )
     assert summary["status"] == "empty"
     assert summary["pass_rate"] is None
+    assert summary["pass^1"] is None
     assert summary["pass_at_k"] is None
     assert summary["total"] == 0
+    assert summary["failed"] == 0
+    assert summary["skipped"] == 0
 
 
 def test_capability_defaults_match_acceptance():
